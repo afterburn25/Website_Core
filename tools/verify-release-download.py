@@ -91,20 +91,39 @@ def inspect_archive(path: Path, kind: str, version: str) -> int:
         if not infos or len(infos) > MAX_MEMBERS:
             raise VerificationError("Archive has an invalid member count")
         seen: set[str] = set()
+        # Include implicit parent directories, not just explicit ZIP entries.
+        # A case-insensitive extractor must see the same tree as a Linux host.
+        path_kinds: dict[str, tuple[str, bool]] = {}
         members: dict[str, zipfile.ZipInfo] = {}
         total = 0
         for info in infos:
-            name = safe_archive_name(info.filename)
+            # ZipInfo.filename can silently truncate a NUL; inspect the
+            # original decoded central-directory name before using it.
+            name = safe_archive_name(info.orig_filename)
             folded = name.casefold()
             if folded in seen:
                 raise VerificationError("Archive has duplicate or case-colliding paths")
             seen.add(folded)
+            parts = name.split("/")
+            for depth in range(1, len(parts) + 1):
+                candidate = "/".join(parts[:depth])
+                directory = depth < len(parts) or info.is_dir()
+                key = candidate.casefold()
+                prior = path_kinds.get(key)
+                if prior is not None and prior != (candidate, directory):
+                    raise VerificationError("Archive has conflicting file/directory paths or directory casing")
+                path_kinds[key] = (candidate, directory)
+            if info.flag_bits & 1:
+                raise VerificationError("Archive contains an encrypted member")
             # Unix ZIPs describe file types in the upper mode bits. A symlink,
             # device or FIFO must never become a deployable member.
             if info.create_system == 3:
                 file_type = stat.S_IFMT(info.external_attr >> 16)
                 if file_type not in (0, stat.S_IFREG, stat.S_IFDIR):
                     raise VerificationError("Archive contains a linked or special member")
+                if ((file_type == stat.S_IFDIR and not info.is_dir())
+                        or (file_type == stat.S_IFREG and info.is_dir())):
+                    raise VerificationError("Archive member type does not match its path")
             if info.is_dir():
                 continue
             total += info.file_size

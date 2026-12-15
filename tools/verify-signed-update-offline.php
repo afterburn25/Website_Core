@@ -76,6 +76,7 @@ function wc_verify_signed_update_offline(
             wc_offline_signed_update_refuse('update_member_count_invalid');
         }
         $seen = [];
+        $pathKinds = [];
         $actualFiles = [];
         $totalBytes = 0;
         foreach (range(0, $zip->numFiles - 1) as $i) {
@@ -99,6 +100,21 @@ function wc_verify_signed_update_offline(
                 wc_offline_signed_update_refuse('duplicate_or_colliding_zip_member');
             }
             $seen[$collision] = true;
+            // Check the complete tree, including implicit parent directories.
+            $parts = explode('/', $normalized);
+            $prefix = '';
+            foreach ($parts as $depth => $part) {
+                $prefix = $prefix === '' ? $part : $prefix . '/' . $part;
+                $kind = [$prefix, $depth < count($parts) - 1 || $dir];
+                $key = strtolower($prefix);
+                if (isset($pathKinds[$key]) && $pathKinds[$key] !== $kind) {
+                    wc_offline_signed_update_refuse('conflicting_zip_tree');
+                }
+                $pathKinds[$key] = $kind;
+            }
+            if (($info['encryption_method'] ?? 0) !== 0) {
+                wc_offline_signed_update_refuse('encrypted_zip_member');
+            }
             $opsys = 0;
             $attributes = 0;
             if (!$zip->getExternalAttributesIndex($i, $opsys, $attributes)) {
@@ -122,8 +138,12 @@ function wc_verify_signed_update_offline(
             if (str_ends_with($lower, '.zip')
                 || str_ends_with($lower, '.key') || str_ends_with($lower, '.pem')
                 || $lower === '.env' || str_ends_with($lower, '/.env')
-                || $lower === 'config/config.php'
-                || $lower === 'config/installed.lock'
+                || (str_starts_with($lower, 'config/')
+                    && !in_array($lower, ['config/.htaccess', 'config/config.example.php'], true))
+                || (str_starts_with($lower, 'storage/')
+                    && preg_match('#^storage/(?:[a-z0-9_-]+/)?\.(?:htaccess|gitkeep)$#D', $lower) !== 1)
+                || (str_starts_with($lower, 'upload/')
+                    && !in_array($lower, ['upload/.htaccess', 'upload/.gitkeep', 'upload/.html'], true))
                 || str_starts_with($lower, 'modules/industries/')
                 || str_starts_with($lower, 'modules/addons/')
                 || str_starts_with($lower, '.git/') || str_contains($lower, '/.git/')) {
@@ -147,7 +167,12 @@ function wc_verify_signed_update_offline(
                 wc_offline_signed_update_refuse('required_update_member_missing');
             }
         }
-        $metadata = $zip->getFromName('update.json');
+        // Bound the declared size before allocating the manifest string.
+        $metadataInfo = $zip->statName('update.json');
+        if (!is_array($metadataInfo) || ($metadataInfo['size'] ?? 2097153) > 2097152) {
+            wc_offline_signed_update_refuse('update_metadata_unreadable');
+        }
+        $metadata = $zip->getFromName('update.json', 2097153);
         if (!is_string($metadata) || strlen($metadata) > 2097152) {
             wc_offline_signed_update_refuse('update_metadata_unreadable');
         }
@@ -194,7 +219,7 @@ function wc_verify_signed_update_offline(
                 wc_offline_signed_update_refuse('update_payload_sha256_mismatch');
             }
         }
-        $bootstrap = $zip->getFromName('includes/bootstrap.php');
+        $bootstrap = $zip->getFromName('includes/bootstrap.php', 16384);
         if (!is_string($bootstrap) || !str_contains($bootstrap, "define('WC_VERSION', '" . $version . "')")) {
             wc_offline_signed_update_refuse('core_version_marker_mismatch');
         }

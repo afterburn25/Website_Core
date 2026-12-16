@@ -141,6 +141,43 @@ class OfflineSignedUpdateTests(unittest.TestCase):
         self.assertIn("runtime_or_private_member", result.stderr)
         self.assertNotIn("PASSWORD", result.stderr)
 
+    def test_ambiguous_directory_tree_rejected_in_either_order(self):
+        for extras in [
+            [("assets/conflict", b"file"), ("assets/conflict/child", b"child")],
+            [("assets/conflict/child", b"child"), ("assets/conflict", b"file")],
+            [("assets/CASE/one", b"one"), ("assets/case/two", b"two")],
+            [("assets/Case/", b""), ("assets/case/two", b"two")],
+        ]:
+            with self.subTest(extras=extras):
+                self.change_zip(lambda items: items + extras)
+                result, _ = self.invoke()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("conflicting_zip_tree", result.stderr)
+                self.change_zip(lambda items: [item for item in items if item not in extras])
+
+    def test_consistent_directory_markers_do_not_break_signature(self):
+        self.change_zip(lambda items: items + [("core/", b""), ("core/Install/", b"")])
+        result, report = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(report["verified"])
+
+    def test_private_runtime_and_claim_files_rejected(self):
+        for path in ["config/setup.token", "config/other.txt", "storage/cache/private.txt",
+                     "storage/backups/customer.sql", "upload/private.png", "upload/.htaccess.bak"]:
+            with self.subTest(path=path):
+                self.change_zip(lambda items: items + [(path, b"private fixture")])
+                result, _ = self.invoke()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("runtime_or_private_member", result.stderr)
+                self.change_zip(lambda items: [(n, d) for n, d in items if n != path])
+
+    def test_oversized_metadata_refused(self):
+        self.change_zip(lambda items: [(n, b" " * 2097153 if n == "update.json" else d)
+                                       for n, d in items])
+        result, _ = self.invoke()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("update_metadata_unreadable", result.stderr)
+
     def test_wrong_pinned_digest_rejected(self):
         result, _ = self.invoke(expected_sha256="0" * 64)
         self.assertEqual(result.returncode, 1)

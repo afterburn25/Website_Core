@@ -137,6 +137,61 @@ class ReleaseDownloadVerificationTest(unittest.TestCase):
                 with self.assertRaisesRegex(mod.VerificationError, "duplicate or case-colliding"):
                     mod.verify(self.path, self.sums)
 
+    def test_file_directory_conflicts_rejected_in_either_order(self):
+        for extras in [
+            [("assets/conflict", b"file"), ("assets/conflict/child", b"child")],
+            [("assets/conflict/child", b"child"), ("assets/conflict", b"file")],
+            [("assets/CASE/one", b"one"), ("assets/case/two", b"two")],
+            [("assets/case/", b""), ("assets/CASE/two", b"two")],
+        ]:
+            with self.subTest(extras=extras):
+                self.fixture(extras=extras)
+                with self.assertRaisesRegex(mod.VerificationError, "conflicting file/directory"):
+                    mod.verify(self.path, self.sums)
+
+    def test_consistent_explicit_and_implicit_directories_allowed(self):
+        for extras in [
+            [("assets/valid/", b""), ("assets/valid/child", b"child")],
+            [("assets/valid/child", b"child"), ("assets/valid/", b"")],
+        ]:
+            with self.subTest(extras=extras):
+                self.fixture(extras=extras)
+                self.assertEqual(mod.verify(self.path, self.sums)["kind"], "COMPLETE-UPLOAD")
+
+    def test_mismatched_unix_file_type_rejected(self):
+        entry = zipfile.ZipInfo("assets/not-a-directory")
+        entry.create_system = 3
+        entry.external_attr = (stat.S_IFDIR | 0o755) << 16
+        self.fixture(extras=[(entry, b"")])
+        with self.assertRaisesRegex(mod.VerificationError, "member type"):
+            mod.verify(self.path, self.sums)
+
+    def test_nul_member_name_rejected_before_truncation(self):
+        self.fixture(extras=[("assets/nulXmember", b"test")])
+        data = self.path.read_bytes().replace(b"assets/nulXmember", b"assets/nul\x00member")
+        self.path.write_bytes(data)
+        self.sums.write_text(f"{hashlib.sha256(data).hexdigest()}  {self.path.name}\n")
+        with self.assertRaisesRegex(mod.VerificationError, "unsafe member"):
+            mod.verify(self.path, self.sums)
+
+    def test_encrypted_member_rejected_without_password_prompt(self):
+        self.fixture(extras=[("assets/encrypted", b"test")])
+        data = bytearray(self.path.read_bytes())
+        # Set the encrypted bit in this entry's central directory header.
+        offset = 0
+        while True:
+            offset = data.find(b"PK\x01\x02", offset)
+            self.assertNotEqual(offset, -1)
+            length = int.from_bytes(data[offset + 28:offset + 30], "little")
+            if data[offset + 46:offset + 46 + length] == b"assets/encrypted":
+                data[offset + 8] |= 1
+                break
+            offset += 4
+        self.path.write_bytes(data)
+        self.sums.write_text(f"{hashlib.sha256(data).hexdigest()}  {self.path.name}\n")
+        with self.assertRaisesRegex(mod.VerificationError, "encrypted member"):
+            mod.verify(self.path, self.sums)
+
     def test_symlink_rejected(self):
         link = zipfile.ZipInfo("assets/link")
         link.create_system = 3

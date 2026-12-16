@@ -198,6 +198,31 @@ jobs:
             echo "Current Catering 2.1.2 installed, migrated, and enabled\n";'
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8112/index.php)" = "200"
           test "$(curl -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8112/index.php?p=/admin/login')" = "200"
+      - name: Set up Node for installed browser acceptance
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned Chromium automation tooling
+        run: |
+          set -euo pipefail
+          npm install --prefix /tmp/wc-browser --no-save --no-audit --no-fund playwright@1.66.0
+          /tmp/wc-browser/node_modules/.bin/playwright install --with-deps chromium
+      - name: Installed Catering browser acceptance (loopback TLS, desktop and mobile)
+        working-directory: core
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          php -S 127.0.0.1:8113 -t /tmp/catering-21-live >"$work/php.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -rf "$work"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+            -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
+          for i in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://127.0.0.1:8113/index.php; then break; fi
+            sleep 1
+          done
+          NODE_PATH=/tmp/wc-browser/node_modules node tools/verify-installed-browser.cjs "$work/key.pem" "$work/cert.pem"
       - name: Upload direct latest-module TEST-BUNDLE (not signed production)
         uses: actions/upload-artifact@v4
         with:

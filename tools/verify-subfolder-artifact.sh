@@ -3,8 +3,8 @@
 # without a rewrite router. This is NOT Apache/LiteSpeed or production proof.
 set -euo pipefail
 
-if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-  echo 'Usage: bash tools/verify-subfolder-artifact.sh <Catering-TEST-BUNDLE.zip>' >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ ! -f "$1" ] || { [ "$#" -eq 2 ] && [ "$2" != '--browser' ]; }; then
+  echo 'Usage: bash tools/verify-subfolder-artifact.sh <Catering-TEST-BUNDLE.zip> [--browser]' >&2
   exit 2
 fi
 
@@ -139,3 +139,22 @@ php -r '
   }' "$workspace/preflight.json"
 
 echo "Subfolder no-rewrite acceptance OK: real Catering 2.1.2 ZIP, installer, database, URLs, assets, cleanup."
+
+# Optional real browser gate. Retain exactly the installation above, swap the
+# loopback listener for the TLS proxy on the configured public origin, and
+# serve the same parent directory without a rewrite router on a second port.
+if [ "${2:-}" = '--browser' ]; then
+  kill "$server_pid"
+  wait "$server_pid" 2>/dev/null || true
+  server_pid=""
+  php -S 127.0.0.1:8104 -t "$workspace/www" >>"$workspace/php.log" 2>&1 &
+  server_pid="$!"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+    -keyout "$workspace/key.pem" -out "$workspace/cert.pem" 2>/dev/null
+  for i in $(seq 1 30); do
+    if curl -fsS -o /dev/null 'http://127.0.0.1:8104/catering/index.php?p=/'; then break; fi
+    sleep 1
+  done
+  node tools/verify-installed-browser.cjs "$workspace/key.pem" "$workspace/cert.pem" subfolder
+fi

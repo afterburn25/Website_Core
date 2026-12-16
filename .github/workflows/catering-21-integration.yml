@@ -182,7 +182,7 @@ jobs:
             --data-urlencode "storage_path=/tmp/catering-21-live/storage")
           if [ "$code" != "200" ] || ! grep -q "Installation complete" /tmp/catering-21-result.html; then
             echo "Current Catering installer failed with HTTP $code" >&2
-            head -c 2000 /tmp/catering-21-result.html
+            # Do not log installer response HTML; it may contain submitted values.
             exit 1
           fi
           test -f /tmp/catering-21-live/config/installed.lock
@@ -223,6 +223,12 @@ jobs:
             sleep 1
           done
           NODE_PATH=/tmp/wc-browser/node_modules node tools/verify-installed-browser.cjs "$work/key.pem" "$work/cert.pem"
+      - name: Installed subfolder browser acceptance (authoritative artifact, no rewrite)
+        working-directory: core
+        run: |
+          set -euo pipefail
+          NODE_PATH=/tmp/wc-browser/node_modules bash tools/verify-subfolder-artifact.sh \
+            /tmp/catering-21-dist/Website-Core-catering-*-TEST-BUNDLE.zip --browser
       - name: Upload direct latest-module TEST-BUNDLE (not signed production)
         uses: actions/upload-artifact@v4
         with:

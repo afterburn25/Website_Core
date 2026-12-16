@@ -77,6 +77,31 @@ function buildProductionVendor(string $root): string
     return $tmpRoot . '/vendor';
 }
 
+/**
+ * Only source scaffolding belongs in any Core-derived download. Installed
+ * industries/add-ons are never copied from the working site's runtime;
+ * intentional bundles and repairs add their selected example separately.
+ */
+function excludeSiteRuntime(string $rel): bool
+{
+    $rel = strtolower($rel);
+    return (str_starts_with($rel, 'config/')
+            && !in_array($rel, ['config/.htaccess', 'config/config.example.php'], true))
+        || (str_starts_with($rel, 'storage/')
+            && preg_match('#^storage/(?:[a-z0-9_-]+/)?\.(?:htaccess|gitkeep)$#D', $rel) !== 1)
+        || (str_starts_with($rel, 'upload/')
+            && !in_array($rel, ['upload/.htaccess', 'upload/.gitkeep', 'upload/.html'], true))
+        || (str_starts_with($rel, 'modules/industries/')
+            && $rel !== 'modules/industries/.gitkeep')
+        || (str_starts_with($rel, 'modules/addons/')
+            && $rel !== 'modules/addons/.gitkeep')
+        || str_ends_with($rel, '.env')
+        || str_ends_with($rel, '.key')
+        || str_ends_with($rel, '.pem')
+        || str_starts_with($rel, '.git/') || str_contains($rel, '/.git/')
+        || str_ends_with($rel, '.ser');
+}
+
 $root = dirname(__DIR__);
 $out = $argv[1] ?? $root . '/dist';
 
@@ -168,18 +193,12 @@ if (in_array($argv[1] ?? null, ['bundle', 'test-bundle'], true)) {
         }
         $path = $file->getPathname();
         $rel = str_replace('\\', '/', substr($path, strlen($coreBase) + 1));
-        // config/ ships only its two scaffolding files — runtime config,
-        // the install claim token and any future secret artifact cannot leak.
-        if ((str_starts_with($rel, 'config/') && $rel !== 'config/.htaccess' && $rel !== 'config/config.example.php')
-            || (str_starts_with($rel, 'storage/')
-                && !preg_match('#^storage(?:/[^/]+)?/\.(?:htaccess|gitkeep)$#', $rel))
-            || (str_starts_with($rel, 'upload/')
-                && !preg_match('#^upload/\.(?:htaccess|gitkeep|html)$#', $rel))
-            || str_ends_with($rel, '.env')
-            || str_contains($rel, '.key')
-            || str_contains($rel, '.pem')
-        ) {
+        if (excludeSiteRuntime($rel)) {
             continue;
+        }
+        if (str_ends_with(strtolower($rel), '.zip')) {
+            fwrite(STDERR, "Nested ZIP not allowed in Core bundle.\n");
+            exit(1);
         }
         $zip->addFile($path, $archiveRoot . $rel);
         $count++;
@@ -347,17 +366,7 @@ function buildZip(string $zipPath, string $base, callable $map, array $extra = [
     return $count;
 }
 
-$skipRuntime = fn (string $rel): bool =>
-    // config/ ships only its two scaffolding files — runtime config, the
-    // install claim token and any future secret artifact can never leak.
-    (str_starts_with($rel, 'config/') && $rel !== 'config/.htaccess' && $rel !== 'config/config.example.php')
-    || (str_starts_with($rel, 'storage/')     // runtime data; keep only guards
-        && !preg_match('#^storage(?:/[^/]+)?/\.(?:htaccess|gitkeep)$#', $rel))
-    || str_starts_with($rel, 'upload/') && !preg_match('#^upload/\.(htaccess|gitkeep|html)#', $rel)
-    || str_ends_with($rel, '.key')
-    || str_ends_with($rel, '.pem')
-    || str_starts_with($rel, '.git/') || str_contains($rel, '/.git/')
-    || str_ends_with($rel, '.ser');           // purifier cache
+$skipRuntime = fn (string $rel): bool => excludeSiteRuntime($rel);
 
 // A declared production signing intent must be fail-closed. Do not spend time
 // building or publish an unsigned update if the supplied key is malformed,
@@ -435,10 +444,7 @@ $n = buildZip($full, $root, function (string $rel) {
     if (str_starts_with($rel, '.git/')
         || str_starts_with($rel, 'vendor/')
         || str_starts_with($rel, 'dist/')
-        // site/config ships only its scaffolding files (see $skipRuntime).
-        || str_starts_with($rel, 'site/config/') && $rel !== 'site/config/.htaccess' && $rel !== 'site/config/config.example.php'
-        || str_starts_with($rel, 'site/storage/') && !str_ends_with($rel, '.gitkeep') && !str_ends_with($rel, '.htaccess')
-        || str_starts_with($rel, 'site/upload/') && !preg_match('#^site/upload/\.(htaccess|gitkeep|html)#', $rel)
+        || (str_starts_with($rel, 'site/') && excludeSiteRuntime(substr($rel, 5)))
         || str_ends_with($rel, '.key') || str_ends_with($rel, '.pem')
     ) {
         return null;

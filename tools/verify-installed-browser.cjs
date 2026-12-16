@@ -8,6 +8,7 @@ const http = require('node:http');
 const https = require('node:https');
 const { chromium } = require('playwright');
 
+let phase = 'startup';
 const origin = 'https://127.0.0.1:8112';
 const url = (path) => origin + '/index.php?p=' + path;
 const proxy = https.createServer({
@@ -61,6 +62,7 @@ async function runViewport(browser, viewport) {
     }
   });
   try {
+    phase = viewport.name + ': public home';
     await go(page, '/');
     await visible(page.locator('h1').first(), 'Public heading missing');
     assert.ok((await page.locator('body').innerText()).includes('Catering'),
@@ -70,8 +72,10 @@ async function runViewport(browser, viewport) {
     'Public page overflows viewport');
 
     // An unauthenticated protected route must redirect to the sign-in form.
+    phase = viewport.name + ': anonymous admin';
     await go(page, '/admin');
     await visible(page.getByRole('heading', { name: 'Administrator sign in' }), 'Anonymous admin exposed');
+    phase = viewport.name + ': sign in';
     await page.getByLabel('Username', { exact: true }).fill('ci-owner');
     await page.getByLabel('Password', { exact: true }).fill('ci-acceptance-pass-1');
     await Promise.all([
@@ -80,14 +84,16 @@ async function runViewport(browser, viewport) {
       page.getByRole('button', { name: 'Sign in', exact: true }).click(),
     ]);
     await visible(page.locator('#admin-content'), 'Authenticated admin shell missing');
-    await visible(page.getByRole('button', { name: 'Sign out', exact: true }), 'Sign-out missing');
+    phase = viewport.name + ': admin assets';
     assert.equal(coreAssets.get('/_a/core/css/admin.css'), 200, 'Core admin CSS did not load');
     assert.equal(coreAssets.get('/_a/core/js/admin.js'), 200, 'Core admin JS did not load');
 
+    phase = viewport.name + ': session persistence';
     // Confirm the existing real session survives a full navigation.
     await go(page, '/admin');
     await visible(page.locator('#admin-content'), 'Session lost on reload');
     if (viewport.width < 600) {
+      phase = viewport.name + ': mobile navigation';
       const toggle = page.getByRole('button', { name: 'Open administration menu' });
       await visible(toggle, 'Mobile navigation toggle missing');
       await toggle.click();
@@ -95,11 +101,18 @@ async function runViewport(browser, viewport) {
       await page.keyboard.press('Escape');
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     }
+    phase = viewport.name + ': account menu and sign out';
+    const accountMenu = page.locator('details.account-menu > summary');
+    await visible(accountMenu, 'Account menu missing');
+    await accountMenu.click();
+    const signOut = page.getByRole('button', { name: 'Sign out', exact: true });
+    await visible(signOut, 'Sign-out missing after opening account menu');
     await Promise.all([
       page.waitForURL(u => u.searchParams.get('p') === '/admin/login' ||
         u.pathname.endsWith('/admin/login'), { timeout: 30000 }),
-      page.getByRole('button', { name: 'Sign out', exact: true }).click(),
+      signOut.click(),
     ]);
+    phase = viewport.name + ': post-logout protection';
     await go(page, '/admin');
     await visible(page.getByRole('heading', { name: 'Administrator sign in' }), 'Session survived logout');
     assert.equal(errors.length, 0, 'Unhandled browser JavaScript errors');
@@ -128,6 +141,6 @@ async function runViewport(browser, viewport) {
   }
 })().catch(() => {
   // Do not dump browser traces, DOM, cookies, form contents, or private paths.
-  console.error('FAIL: installed browser acceptance; inspect the named CI step locally.');
+  console.error('FAIL: installed browser acceptance at ' + phase);
   process.exitCode = 1;
 });

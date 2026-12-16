@@ -6,7 +6,7 @@
     "require": {
         "php": ">=8.4",
         "ezyang/htmlpurifier": "^4.19",
-        "phpmailer/phpmailer": "^7.1",
+        "phpmailer/phpmailer": "^7.4",
         "paragonie/sodium_compat": "^2.5"
     },
     "require-dev": {

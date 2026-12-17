@@ -1,0 +1,98 @@
+name: Landscaping 1.0 installed browser integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  landscaping-browser:
+    name: Core 2.6.2 + Landscaping 1.0.1 (${{ matrix.db }}, Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        db: ['mysql:8.4', 'mariadb:11.4']
+    services:
+      db:
+        image: ${{ matrix.db }}
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: '1'
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MYSQL_DATABASE: wc_landscaping_browser
+          MARIADB_DATABASE: wc_landscaping_browser
+        ports: ['3306:3306']
+    steps:
+      - name: Check out Core under test
+        uses: actions/checkout@v4
+        with:
+          path: core
+          persist-credentials: false
+      - name: Check out documented authoritative Landscaping release
+        uses: actions/checkout@v4
+        with:
+          repository: afterburn25/Core_Mods
+          ref: 149fd1ccc309bded49580979b227cbbaa782b224
+          path: authoritative-modules
+          persist-credentials: false
+      - name: Confirm exact pinned runtime matches Core release input
+        working-directory: core
+        run: |
+          set -euo pipefail
+          test "$(git -C ../authoritative-modules rev-parse HEAD)" = "149fd1ccc309bded49580979b227cbbaa782b224"
+          for path in addon.json assets migrations src views; do
+            diff -qr "examples/industry-landscaping/$path" "../authoritative-modules/modules/industry-landscaping/$path"
+          done
+          # Validate actual release ZIP bytes and its deployable members as well.
+          release=../authoritative-modules/modules/industry-landscaping/releases/industry-landscaping-1.0.1.zip
+          printf '%s  %s\n' 04c0ce09b2e0d34d59a80c9bf68f43c529f787346270aaac9e8fed4b18b5ece4 "$release" | sha256sum -c -
+          extracted="$(mktemp -d)"
+          trap 'rm -rf "$extracted"' EXIT
+          unzip -q "$release" -d "$extracted"
+          test -z "$(find "$extracted" -type f -iname '*.zip' -print -quit)"
+          for path in addon.json assets migrations src views; do
+            diff -qr "examples/industry-landscaping/$path" "$extracted/$path"
+          done
+          echo 'Exact Landscaping 1.0.1 runtime, release ZIP and Core snapshot match'
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, openssl, pdo_mysql, pdo_sqlite, fileinfo, gd, intl, zip
+          coverage: none
+      - name: Build exact current keyless Landscaping TEST-BUNDLE
+        working-directory: core
+        run: |
+          set -euo pipefail
+          composer install --no-interaction --prefer-dist
+          php tools/release-gate.php
+          php tools/build-packages.php test-bundle landscaping /tmp/landscaping-browser-dist
+      - name: Wait for native database
+        run: |
+          php -r '
+            $deadline=time()+60;
+            do {
+              try {
+                new PDO("mysql:host=127.0.0.1;port=3306;dbname=wc_landscaping_browser","root","");
+                echo "Database ready\n";exit(0);
+              } catch (Throwable $e) {usleep(500000);}
+            } while (time()<$deadline);
+            fwrite(STDERR,"Database unavailable\n");exit(1);'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned Chromium automation tooling
+        run: |
+          set -euo pipefail
+          npm install --prefix /tmp/wc-browser --no-save --no-audit --no-fund playwright@1.66.0
+          /tmp/wc-browser/node_modules/.bin/playwright install --with-deps chromium
+      - name: Install Landscaping artifact and exercise real browser estimate workflow
+        working-directory: core
+        run: |
+          set -euo pipefail
+          NODE_PATH=/tmp/wc-browser/node_modules bash tools/verify-subfolder-artifact.sh \
+            /tmp/landscaping-browser-dist/Website-Core-landscaping-*-TEST-BUNDLE.zip --landscaping-browser

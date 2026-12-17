@@ -667,7 +667,7 @@ jobs:
           $z=new ZipArchive();
           if($z->open($path)!==true){fwrite(STDERR,"landscaping TEST-BUNDLE unreadable\n");exit(1);}
           $manifest=json_decode((string)$z->getFromName("modules/industries/industry-landscaping/addon.json"),true);
-          if(!is_array($manifest)||($manifest["id"]??null)!=="cajunwebpro/landscaping"||($manifest["version"]??null)!=="1.0.0"||isset($manifest["license_key"])){
+          if(!is_array($manifest)||($manifest["id"]??null)!=="cajunwebpro/landscaping"||($manifest["version"]??null)!=="1.0.1"||isset($manifest["license_key"])){
             fwrite(STDERR,"landscaping TEST-BUNDLE manifest invalid\n");exit(1);
           }
           foreach([

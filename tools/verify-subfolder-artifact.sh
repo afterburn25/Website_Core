@@ -1,16 +1,31 @@
 #!/usr/bin/env bash
-# CI acceptance: install the real keyless Catering artifact under /catering/
+# CI acceptance: install real keyless industry artifacts under their subfolder.
 # without a rewrite router. This is NOT Apache/LiteSpeed or production proof.
 set -euo pipefail
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ ! -f "$1" ] || { [ "$#" -eq 2 ] && [ "$2" != '--browser' ]; }; then
-  echo 'Usage: bash tools/verify-subfolder-artifact.sh <Catering-TEST-BUNDLE.zip> [--browser]' >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ ! -f "$1" ] || { [ "$#" -eq 2 ] && [ "$2" != '--browser' ] && [ "$2" != '--landscaping-browser' ]; }; then
+  echo 'Usage: bash tools/verify-subfolder-artifact.sh <industry-TEST-BUNDLE.zip> [--browser|--landscaping-browser]' >&2
   exit 2
 fi
 
 archive="$1"
 workspace="$(mktemp -d /tmp/wc-subfolder-XXXXXX)"
-site="$workspace/www/catering"
+# Fixed CI-only industry fixtures: never accept arbitrary database/site targets.
+industry=catering
+version=2.1.2
+database=wc_subfolder_acceptance
+site_name='Catering Subfolder CI'
+table=wc_catering_inquiries
+browser_mode=subfolder
+if [ "${2:-}" = '--landscaping-browser' ]; then
+  industry=landscaping
+  version=1.0.1
+  database=wc_landscaping_browser
+  site_name='Landscaping Subfolder CI'
+  table=wc_landscaping_estimates
+  browser_mode=landscaping
+fi
+site="$workspace/www/$industry"
 server_pid=""
 cleanup() {
   if [ -n "$server_pid" ]; then
@@ -38,20 +53,20 @@ test -z "$(find "$site" -type f -iname '*.zip' -print -quit)"
 test ! -e "$site/config/config.php"
 php -r '
   $m=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);
-  if(($m["id"]??null)!=="cajunwebpro/catering"||($m["version"]??null)!=="2.1.2"||isset($m["license_key"])){
-    fwrite(STDERR,"Catering 2.1.2 keyless package manifest missing or unexpected\n"); exit(1);
-  }' "$site/modules/industries/industry-catering/addon.json"
+  if(($m["id"]??null)!=="cajunwebpro/".$argv[2]||($m["version"]??null)!==$argv[3]||isset($m["license_key"])){
+    fwrite(STDERR,"Keyless package manifest missing or unexpected\n"); exit(1);
+  }' "$site/modules/industries/industry-$industry/addon.json" "$industry" "$version"
 
 # Native CI matrix runs MySQL 8.4 and MariaDB 11.4 separately.
 php -r '
   $db=new PDO("mysql:host=127.0.0.1;port=3306","root","");
-  $db->exec("CREATE DATABASE IF NOT EXISTS wc_subfolder_acceptance");'
+  $db->exec("CREATE DATABASE IF NOT EXISTS ".$argv[1]);' "$database"
 
 # No dev-router.php and no web-server rewrite. Application URLs use
 # index.php?p= or the index.php/PATH_INFO fallback.
 php -S 127.0.0.1:8103 -t "$workspace/www" >"$workspace/php.log" 2>&1 &
 server_pid="$!"
-base='http://127.0.0.1:8103/catering'
+base="http://127.0.0.1:8103/$industry"
 
 code=""
 for i in $(seq 1 40); do
@@ -65,7 +80,7 @@ for i in $(seq 1 40); do
   sleep 1
 done
 test "$code" = '200'
-grep -q 'industry-catering' "$workspace/install.html"
+grep -q "industry-$industry" "$workspace/install.html"
 
 csrf="$(sed -n 's/.*name="installer_csrf" value="\([^"]*\)".*/\1/p' "$workspace/install.html" | head -1)"
 cookie="$(sed -n 's/^[Ss]et-[Cc]ookie: WCINSTALL=\([^;]*\).*/\1/p' "$workspace/install.headers" | tail -1)"
@@ -79,12 +94,12 @@ status="$(curl -sS -o "$workspace/installed.html" -w '%{http_code}' \
   -H 'X-Forwarded-Proto: https' --cookie "WCINSTALL=$cookie" \
   -c "$workspace/installer.cookies" -X POST "$base/" \
   --data-urlencode "installer_csrf=$csrf" \
-  --data-urlencode 'site_name=Catering Subfolder CI' \
-  --data-urlencode 'base_url=https://127.0.0.1:8103/catering' \
+  --data-urlencode "site_name=$site_name" \
+  --data-urlencode "base_url=https://127.0.0.1:8103/$industry" \
   --data-urlencode 'timezone=UTC' \
   --data-urlencode 'db_host=127.0.0.1' \
   --data-urlencode 'db_port=3306' \
-  --data-urlencode 'db_name=wc_subfolder_acceptance' \
+  --data-urlencode "db_name=$database" \
   --data-urlencode 'db_user=root' \
   --data-urlencode 'db_pass=' \
   --data-urlencode 'db_prefix=wc_' \
@@ -106,21 +121,24 @@ test ! -d "$site/install"
 
 # Database must contain the enabled migrated package, not just its files.
 php -r '
-  $pdo=new PDO("mysql:host=127.0.0.1;port=3306;dbname=wc_subfolder_acceptance","root","");
-  $q=$pdo->query("SELECT version,state FROM wc_packages WHERE package_id=\"cajunwebpro/catering\"");
+  $pdo=new PDO("mysql:host=127.0.0.1;port=3306;dbname=".$argv[1],"root","");
+  $q=$pdo->prepare("SELECT version,state FROM wc_packages WHERE package_id=?");
+  $q->execute(["cajunwebpro/".$argv[2]]);
   $package=$q->fetch(PDO::FETCH_ASSOC);
-  if(($package["version"]??"")!=="2.1.2"||($package["state"]??"")!=="enabled"){
-    fwrite(STDERR,"Subfolder Catering package not registered and enabled\n"); exit(1);
+  if(($package["version"]??"")!==$argv[3]||($package["state"]??"")!=="enabled"){
+    fwrite(STDERR,"Subfolder package not registered and enabled\n"); exit(1);
   }
-  if($pdo->query("SHOW TABLES LIKE \"wc_catering_inquiries\"")->rowCount()!==1){
-    fwrite(STDERR,"Subfolder Catering migrations absent\n"); exit(1);
-  }'
+  $q=$pdo->prepare("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=? AND table_name=?");
+  $q->execute([$argv[1],$argv[4]]);
+  if((int)$q->fetchColumn()!==1){
+    fwrite(STDERR,"Subfolder industry migrations absent\n"); exit(1);
+  }' "$database" "$industry" "$version" "$table"
 
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/index.php?p=/")" = '200'
 test "$(curl -sS -o "$workspace/login-query.html" -w '%{http_code}' "$base/index.php?p=/admin/login")" = '200'
 test "$(curl -sS -o "$workspace/login-pathinfo.html" -w '%{http_code}' "$base/index.php/admin/login")" = '200'
 grep -Eq 'Sign in|Log in' "$workspace/login-query.html"
-grep -q '/catering/index.php?p=' "$workspace/login-query.html"
+grep -q "/$industry/index.php?p=" "$workspace/login-query.html"
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/index.php?p=/unknown-subfolder-page")" = '404'
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/cron.php")" = '403'
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/install.php")" = '404'
@@ -132,18 +150,18 @@ php -r '
   $report=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);
   if(($report["core_version"]??null)!=="2.6.2"
     || ($report["installation_state"]??"")!=="marker_and_config_present"
-    || ($report["industries"][0]["version"]??"")!=="2.1.2"
+    || ($report["industries"][0]["version"]??"")!==$argv[2]
     || ($report["checks"]["install_php_present"]??true)
     || ($report["checks"]["install_dir_present"]??true)) {
     fwrite(STDERR,"Subfolder installed-artifact preflight failed\n"); exit(1);
-  }' "$workspace/preflight.json"
+  }' "$workspace/preflight.json" "$version"
 
-echo "Subfolder no-rewrite acceptance OK: real Catering 2.1.2 ZIP, installer, database, URLs, assets, cleanup."
+echo "Subfolder no-rewrite acceptance OK: real $industry $version ZIP, installer, database, URLs, assets, cleanup."
 
 # Optional real browser gate. Retain exactly the installation above, swap the
 # loopback listener for the TLS proxy on the configured public origin, and
 # serve the same parent directory without a rewrite router on a second port.
-if [ "${2:-}" = '--browser' ]; then
+if [ "${2:-}" = '--browser' ] || [ "${2:-}" = '--landscaping-browser' ]; then
   kill "$server_pid"
   wait "$server_pid" 2>/dev/null || true
   server_pid=""
@@ -153,8 +171,26 @@ if [ "${2:-}" = '--browser' ]; then
     -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
     -keyout "$workspace/key.pem" -out "$workspace/cert.pem" 2>/dev/null
   for i in $(seq 1 30); do
-    if curl -fsS -o /dev/null 'http://127.0.0.1:8104/catering/index.php?p=/'; then break; fi
+    if curl -fsS -o /dev/null "http://127.0.0.1:8104/$industry/index.php?p=/"; then break; fi
     sleep 1
   done
-  node tools/verify-installed-browser.cjs "$workspace/key.pem" "$workspace/cert.pem" subfolder
+  node tools/verify-installed-browser.cjs "$workspace/key.pem" "$workspace/cert.pem" "$browser_mode"
+fi
+
+if [ "$industry" = 'landscaping' ]; then
+  # Independent DB proof: browser UI confirmation alone is insufficient.
+  php -r '
+    $p=new PDO("mysql:host=127.0.0.1;port=3306;dbname=wc_landscaping_browser","root","");
+    $q=$p->prepare("SELECT status,service_interest,admin_notes,consent FROM wc_landscaping_estimates WHERE name=? AND email=?");
+    foreach(["desktop","mobile"] as $viewport){
+      $q->execute(["CI browser estimate ".$viewport,$viewport."@example.test"]);
+      $rows=$q->fetchAll(PDO::FETCH_ASSOC);
+      if(count($rows)!==1||$rows[0]["status"]!=="reviewing"
+        ||$rows[0]["service_interest"]!=="Lawn Maintenance"
+        ||$rows[0]["admin_notes"]!=="Reviewed in isolated browser acceptance: ".$viewport
+        ||(int)$rows[0]["consent"]!==1){
+        fwrite(STDERR,"Browser estimate database proof failed\n"); exit(1);
+      }
+    }
+    echo "Landscaping browser estimate workflow persisted both fixture leads\n";'
 fi

@@ -141,10 +141,10 @@ $ok(str_contains($moduleRules, 'Exactly one industry package may be enabled')
     'Permanent module rules or their runtime enforcement are missing.');
 $landscapingManifest = json_decode($read($root . '/examples/industry-landscaping/addon.json'), true);
 $ok(($landscapingManifest['id'] ?? null) === 'cajunwebpro/landscaping'
-    && ($landscapingManifest['version'] ?? null) === '1.0.0'
+    && ($landscapingManifest['version'] ?? null) === '1.0.1'
     && is_file($root . '/examples/industry-landscaping/assets/images/landscaping-mark.png')
     && is_file($root . '/examples/industry-landscaping/migrations/0001_landscaping.php'),
-    'Landscaping 1.0 synchronized snapshot is missing or incomplete.');
+    'Landscaping 1.0.1 synchronized snapshot is missing or incomplete.');
 foreach ([
     'landscaping-bold-outdoors', 'landscaping-estate-green',
     'landscaping-neighborhood-lawn', 'landscaping-earth-stone',

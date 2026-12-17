@@ -3,8 +3,8 @@
 # without a rewrite router. This is NOT Apache/LiteSpeed or production proof.
 set -euo pipefail
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ ! -f "$1" ] || { [ "$#" -eq 2 ] && [ "$2" != '--browser' ] && [ "$2" != '--landscaping-browser' ]; }; then
-  echo 'Usage: bash tools/verify-subfolder-artifact.sh <industry-TEST-BUNDLE.zip> [--browser|--landscaping-browser]' >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ ! -f "$1" ] || { [ "$#" -eq 2 ] && [ "$2" != '--browser' ] && [ "$2" != '--landscaping-browser' ] && [ "$2" != '--landscaping-switch-browser' ]; }; then
+  echo 'Usage: bash tools/verify-subfolder-artifact.sh <industry-TEST-BUNDLE.zip> [--browser|--landscaping-browser|--landscaping-switch-browser]' >&2
   exit 2
 fi
 
@@ -17,7 +17,7 @@ database=wc_subfolder_acceptance
 site_name='Catering Subfolder CI'
 table=wc_catering_inquiries
 browser_mode=subfolder
-if [ "${2:-}" = '--landscaping-browser' ]; then
+if [ "${2:-}" = '--landscaping-browser' ] || [ "${2:-}" = '--landscaping-switch-browser' ]; then
   industry=landscaping
   version=1.0.1
   database=wc_landscaping_browser
@@ -161,11 +161,20 @@ echo "Subfolder no-rewrite acceptance OK: real $industry $version ZIP, installer
 # Optional real browser gate. Retain exactly the installation above, swap the
 # loopback listener for the TLS proxy on the configured public origin, and
 # serve the same parent directory without a rewrite router on a second port.
-if [ "${2:-}" = '--browser' ] || [ "${2:-}" = '--landscaping-browser' ]; then
+if [ "${2:-}" = '--browser' ] || [ "${2:-}" = '--landscaping-browser' ] || [ "${2:-}" = '--landscaping-switch-browser' ]; then
   kill "$server_pid"
   wait "$server_pid" 2>/dev/null || true
   server_pid=""
-  php -S 127.0.0.1:8104 -t "$workspace/www" >>"$workspace/php.log" 2>&1 &
+  browser_args=()
+  php_args=()
+  if [ "${2:-}" = '--landscaping-switch-browser' ]; then
+    php tools/prepare-industry-switch-fixture.php "$workspace"
+    browser_args+=("$workspace/catering-unsigned.zip" "$workspace/catering-signed.zip")
+    php_args+=(-d upload_max_filesize=16M -d post_max_size=20M)
+  fi
+  # Model a host with reasonable package upload limits; the Core inspector
+  # still applies its own archive checks. Only this isolated server is changed.
+  php "${php_args[@]}" -S 127.0.0.1:8104 -t "$workspace/www" >>"$workspace/php.log" 2>&1 &
   server_pid="$!"
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
     -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
@@ -174,7 +183,7 @@ if [ "${2:-}" = '--browser' ] || [ "${2:-}" = '--landscaping-browser' ]; then
     if curl -fsS -o /dev/null "http://127.0.0.1:8104/$industry/index.php?p=/"; then break; fi
     sleep 1
   done
-  node tools/verify-installed-browser.cjs "$workspace/key.pem" "$workspace/cert.pem" "$browser_mode"
+  node tools/verify-installed-browser.cjs "$workspace/key.pem" "$workspace/cert.pem" "$browser_mode" "${browser_args[@]}"
 fi
 
 if [ "$industry" = 'landscaping' ]; then
@@ -193,4 +202,29 @@ if [ "$industry" = 'landscaping' ]; then
       }
     }
     echo "Landscaping browser estimate workflow persisted both fixture leads\n";'
+fi
+
+if [ "${2:-}" = '--landscaping-switch-browser' ]; then
+  php -r '
+    $db=new PDO("mysql:host=127.0.0.1;port=3306;dbname=wc_landscaping_browser","root","");
+    $rows=$db->query("SELECT package_id,version,state FROM wc_packages WHERE package_id IN (\"cajunwebpro/landscaping\",\"cajunwebpro/catering\")")->fetchAll(PDO::FETCH_ASSOC);
+    $byId=array_column($rows,null,"package_id");
+    foreach(["cajunwebpro/landscaping"=>["1.0.1","enabled"],"cajunwebpro/catering"=>["2.1.2","disabled"]] as $id=>[$version,$state]){
+      if(($byId[$id]["version"]??null)!==$version||($byId[$id]["state"]??null)!==$state){
+        fwrite(STDERR,"Industry final state incorrect\n");exit(1);
+      }
+    }
+    $q=$db->prepare("SELECT COUNT(*) FROM wc_catering_menu_categories WHERE name=?");
+    $q->execute(["CI browser switch category"]);
+    if((int)$q->fetchColumn()!==1){
+      fwrite(STDERR,"Catering category was lost/duplicated on switching\n");exit(1);
+    }
+    $q=$db->prepare("SELECT COUNT(*) FROM wc_package_journal WHERE package_id=? AND operation=? AND result=?");
+    foreach([["stage","rejected",1],["stage","ok",1],["install","ok",1],["enable","ok",2],["disable","ok",2]] as [$op,$result,$minimum]){
+      $q->execute(["cajunwebpro/catering",$op,$result]);
+      if((int)$q->fetchColumn()<$minimum){
+        fwrite(STDERR,"Industry switch lifecycle journal incomplete\n");exit(1);
+      }
+    }
+    echo "Industry switch DB proof: strict rejection, installed/disabled states, journal and retained category\n";'
 fi

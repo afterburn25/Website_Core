@@ -90,9 +90,9 @@ jobs:
           set -euo pipefail
           npm install --prefix /tmp/wc-browser --no-save --no-audit --no-fund playwright@1.66.0
           /tmp/wc-browser/node_modules/.bin/playwright install --with-deps chromium
-      - name: Install Landscaping artifact and exercise real browser estimate workflow
+      - name: Install Landscaping artifact, review estimates, and switch industries in browser
         working-directory: core
         run: |
           set -euo pipefail
           NODE_PATH=/tmp/wc-browser/node_modules bash tools/verify-subfolder-artifact.sh \
-            /tmp/landscaping-browser-dist/Website-Core-landscaping-*-TEST-BUNDLE.zip --landscaping-browser
+            /tmp/landscaping-browser-dist/Website-Core-landscaping-*-TEST-BUNDLE.zip --landscaping-switch-browser

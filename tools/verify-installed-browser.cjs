@@ -17,6 +17,9 @@ const fixtures = {
 };
 assert.ok(Object.hasOwn(fixtures, mode), 'Unknown browser fixture');
 const fixture = fixtures[mode];
+const switchArchives = process.argv.slice(5);
+assert.ok(switchArchives.length === 0 || (mode === 'landscaping' && switchArchives.length === 2),
+  'Unexpected industry switch fixture');
 const origin = 'https://127.0.0.1:' + fixture.frontend;
 const url = (path) => origin + fixture.basePath + '/index.php?p=' + path;
 function appRoute(parsed) {
@@ -125,6 +128,154 @@ async function reviewLandscapingEstimate(page, viewport, name) {
   assert.equal(await card.locator('textarea[name="admin_notes"]').inputValue(), notes, 'Lead notes not persisted');
 }
 
+const modulePage = '/admin/modules';
+const cateringId = 'cajunwebpro/catering';
+const landscapingId = 'cajunwebpro/landscaping';
+
+function packageRow(page, id) {
+  return page.locator('tr[data-package-row]').filter({ has: page.getByText(id, { exact: true }) });
+}
+
+async function packageState(page, id, version, state) {
+  const row = packageRow(page, id);
+  await visible(row, 'Package row missing');
+  assert.equal((await row.locator('td').nth(2).innerText()).trim(), version, 'Package version mismatch');
+  assert.equal((await row.locator('td').nth(3).innerText()).trim(), state, 'Package state mismatch');
+  return row;
+}
+
+async function formNavigation(page, submit) {
+  const [response] = await Promise.all([
+    page.waitForNavigation({ waitUntil: 'load', timeout: 30000 }),
+    submit(),
+  ]);
+  assert.ok(response && response.status() === 200, 'Unexpected form response');
+  assert.ok(appRoute(new URL(page.url())) !== null, 'Form escaped subfolder');
+}
+
+async function uploadPackage(page, archive) {
+  const form = page.locator('form').filter({ has: page.locator('input[type="file"][name="package"]') });
+  await form.locator('input[name="package"]').setInputFiles(archive);
+  await formNavigation(page, () => form.getByRole('button', { name: 'Upload & stage' }).click());
+}
+
+async function checkInactive(page, path) {
+  const response = await page.goto(url(path), { waitUntil: 'load', timeout: 30000 });
+  assert.equal(response?.status(), 404, 'Inactive industry route remained accessible');
+}
+
+async function disablePackage(page, id, version, cancelFirst) {
+  const row = await packageState(page, id, version, 'enabled');
+  const toggle = row.locator('label.toggle-control');
+  const dialog = page.locator('dialog[data-confirm-dialog]');
+  const disablePhase = phase;
+  if (cancelFirst) {
+    phase = disablePhase + ': open confirmation';
+    await toggle.click();
+    await visible(dialog, 'Disable confirmation absent');
+    phase = disablePhase + ': cancel confirmation';
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    // HTMLDialogElement dispatches its close event asynchronously. Wait for
+    // the real change handler to restore the toggle, not just for click().
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    phase = disablePhase + ': restore checked toggle';
+    await row.locator('input[type="checkbox"]:checked').waitFor({ state: 'attached', timeout: 5000 });
+    assert.ok(await row.getByRole('checkbox').isChecked(), 'Cancellation did not restore toggle');
+    phase = disablePhase + ': reload unchanged industry state';
+    await go(page, modulePage);
+    await packageState(page, id, version, 'enabled');
+  }
+  phase = disablePhase + ': open disable confirmation';
+  await toggle.click();
+  await visible(dialog, 'Disable confirmation absent');
+  phase = disablePhase + ': submit confirmed disable';
+  await formNavigation(page, () => dialog.getByRole('button', { name: 'Continue', exact: true }).click());
+  phase = disablePhase + ': verify disabled registry state';
+  await packageState(page, id, version, 'disabled');
+}
+
+async function enablePackage(page, id, version, priorState) {
+  const row = await packageState(page, id, version, priorState);
+  const control = priorState === 'installed'
+    ? row.getByRole('button', { name: 'Enable', exact: true }) : row.locator('label.toggle-control');
+  await formNavigation(page, () => control.click());
+}
+
+async function switchIndustries(page, viewport, estimateName) {
+  phase = viewport.name + ': industry module manager';
+  await go(page, modulePage);
+  await packageState(page, landscapingId, '1.0.1', 'enabled');
+  let cateringState = 'disabled';
+  if (viewport.name === 'desktop') {
+    phase = viewport.name + ': strict unsigned module rejection';
+    await uploadPackage(page, switchArchives[0]);
+    assert.ok((await page.locator('.flash-error').first().innerText()).includes('Unsigned package'),
+      'Strict trust did not report unsigned rejection');
+    assert.equal(await packageRow(page, cateringId).count(), 0, 'Unsigned module was staged');
+    phase = viewport.name + ': stage and install signed module';
+    await uploadPackage(page, switchArchives[1]);
+    const staged = await packageState(page, cateringId, '2.1.2', 'staged');
+    await formNavigation(page, () => staged.getByRole('button', { name: 'Install', exact: true }).click());
+    await packageState(page, cateringId, '2.1.2', 'installed');
+    cateringState = 'installed';
+  }
+
+  phase = viewport.name + ': prevent two enabled industries';
+  await enablePackage(page, cateringId, '2.1.2', cateringState);
+  assert.ok((await page.locator('.flash-error').first().innerText()).includes('Disable the active industry package'),
+    'Second industry activation was not refused');
+  await packageState(page, cateringId, '2.1.2', cateringState);
+  await packageState(page, landscapingId, '1.0.1', 'enabled');
+
+  phase = viewport.name + ': disable landscaping and confirm cancellation';
+  await disablePackage(page, landscapingId, '1.0.1', true);
+  phase = viewport.name + ': enable catering';
+  await enablePackage(page, cateringId, '2.1.2', cateringState);
+  await packageState(page, cateringId, '2.1.2', 'enabled');
+  await packageState(page, landscapingId, '1.0.1', 'disabled');
+  phase = viewport.name + ': inactive landscaping routes';
+  await checkInactive(page, '/request-estimate');
+  await checkInactive(page, '/admin/landscaping/estimates');
+  phase = viewport.name + ': catering public and admin routes';
+  await go(page, '/menus');
+  await visible(page.locator('h1').first(), 'Catering public menu missing');
+  await go(page, '/admin/catering/menus');
+  await visible(page.getByRole('heading', { level: 1, name: 'Catering Menus', exact: true }), 'Catering admin missing');
+
+  const category = 'CI browser switch category';
+  if (viewport.name === 'desktop') {
+    phase = viewport.name + ': create catering category via browser';
+    const editor = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Add a category$/ }) });
+    await editor.locator('summary').click();
+    await editor.getByLabel('Category name').fill(category);
+    await formNavigation(page, () => editor.getByRole('button', { name: 'Add category' }).click());
+    await visible(page.getByText('Menu changes saved.', { exact: true }), 'Category save confirmation missing');
+  }
+  phase = viewport.name + ': verify retained catering category';
+  await go(page, '/admin/catering/menus');
+  await visible(page.getByRole('cell', { name: category, exact: true }), 'Catering category missing after activation');
+
+  phase = viewport.name + ': return to landscaping';
+  await go(page, modulePage);
+  await disablePackage(page, cateringId, '2.1.2', false);
+  await enablePackage(page, landscapingId, '1.0.1', 'disabled');
+  await packageState(page, landscapingId, '1.0.1', 'enabled');
+  await packageState(page, cateringId, '2.1.2', 'disabled');
+  await checkInactive(page, '/menus');
+  await checkInactive(page, '/admin/catering/menus');
+
+  phase = viewport.name + ': verify retained landscaping estimate';
+  await go(page, '/admin/landscaping/estimates');
+  const lead = page.locator('article.card').filter({
+    has: page.getByRole('heading', { name: estimateName + ' · Lawn Maintenance', exact: true }),
+  });
+  await visible(lead, 'Landscaping estimate missing after activation');
+  assert.equal(await lead.locator('select[name="status"]').inputValue(), 'reviewing');
+  assert.equal(await lead.locator('textarea[name="admin_notes"]').inputValue(),
+    'Reviewed in isolated browser acceptance: ' + viewport.name);
+  console.log('PASS: installed industry switch ' + viewport.name);
+}
+
 async function runViewport(browser, viewport) {
   const context = await browser.newContext({
     viewport: { width: viewport.width, height: viewport.height },
@@ -229,7 +380,10 @@ async function runViewport(browser, viewport) {
       await page.keyboard.press('Escape');
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     }
-    if (estimateName !== null) await reviewLandscapingEstimate(page, viewport, estimateName);
+    if (estimateName !== null) {
+      await reviewLandscapingEstimate(page, viewport, estimateName);
+      if (switchArchives.length === 2) await switchIndustries(page, viewport, estimateName);
+    }
     phase = viewport.name + ': account menu and sign out';
     const accountMenu = page.locator('details.account-menu > summary');
     await visible(accountMenu, 'Account menu missing');

@@ -154,13 +154,42 @@ async function runViewport(browser, viewport) {
   try {
     phase = viewport.name + ': public home';
     await go(page, '/');
+    phase = viewport.name + ': public home heading';
     await visible(page.locator('h1').first(), 'Public heading missing');
+    phase = viewport.name + ': public home content';
     assert.ok((await page.locator('body').innerText()).includes(mode === 'landscaping' ? 'Landscaping' : 'Catering'),
       'Installed industry content missing');
+    phase = viewport.name + ': public home stylesheet';
     if (mode === 'landscaping') assert.ok(landscapingCss, 'Landscaping stylesheet did not load');
-    assert.ok(await page.evaluate(() =>
-      document.documentElement.scrollWidth <= innerWidth + 4),
-    'Public page overflows viewport');
+    phase = viewport.name + ': public home horizontal overflow';
+    const geometry = await page.evaluate(() => {
+      const width = innerWidth;
+      const scrollWidth = document.documentElement.scrollWidth;
+      if (scrollWidth <= width + 4) return { width, scrollWidth, suspects: [] };
+      // Only fixed public-fixture CSS selectors and numeric dimensions. Never
+      // emit HTML, input values, URLs, page text, or cookies in the diagnostic.
+      const suspects = [];
+      const selectors = ['.l-header', '.l-brand', '.l-nav', '.l-nav-list', '.l-hero',
+        '.l-hero-copy', '.l-hero-art', '.l-actions', '.l-service-strip', '.l-section',
+        '.l-heading', '.l-card-grid', '.l-card', '.l-projects', '.l-project-grid',
+        '.l-plan-grid', '.l-plan', '.l-seasonal', '.l-seasonal h2', '.l-footer',
+        '.l-footer nav', '.l-footer .l-nav-list', 'main h1', 'main h2'];
+      for (const selector of selectors) {
+        const matches = [...document.querySelectorAll(selector)];
+        for (const [index, element] of matches.entries()) {
+          const rect = element.getBoundingClientRect();
+          if (rect.right <= width + 4 && element.scrollWidth <= element.clientWidth + 4) continue;
+          suspects.push({ selector, index, right: Math.round(rect.right),
+            clientWidth: element.clientWidth, scrollWidth: element.scrollWidth,
+            overflowX: getComputedStyle(element).overflowX });
+        }
+      }
+      return { width, scrollWidth, suspects: suspects.slice(0, 30) };
+    });
+    if (geometry.scrollWidth > geometry.width + 4) {
+      console.error('Public viewport geometry: ' + JSON.stringify(geometry));
+      assert.fail('Public page overflows viewport');
+    }
 
     const estimateName = mode === 'landscaping' ? await submitLandscapingEstimate(page, viewport) : null;
 

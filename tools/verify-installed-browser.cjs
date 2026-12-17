@@ -168,17 +168,29 @@ async function disablePackage(page, id, version, cancelFirst) {
   const row = await packageState(page, id, version, 'enabled');
   const toggle = row.locator('label.toggle-control');
   const dialog = page.locator('dialog[data-confirm-dialog]');
+  const disablePhase = phase;
   if (cancelFirst) {
+    phase = disablePhase + ': open confirmation';
     await toggle.click();
     await visible(dialog, 'Disable confirmation absent');
+    phase = disablePhase + ': cancel confirmation';
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    // HTMLDialogElement dispatches its close event asynchronously. Wait for
+    // the real change handler to restore the toggle, not just for click().
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    phase = disablePhase + ': restore checked toggle';
+    await row.locator('input[type="checkbox"]:checked').waitFor({ state: 'attached', timeout: 5000 });
     assert.ok(await row.getByRole('checkbox').isChecked(), 'Cancellation did not restore toggle');
+    phase = disablePhase + ': reload unchanged industry state';
     await go(page, modulePage);
     await packageState(page, id, version, 'enabled');
   }
+  phase = disablePhase + ': open disable confirmation';
   await toggle.click();
   await visible(dialog, 'Disable confirmation absent');
+  phase = disablePhase + ': submit confirmed disable';
   await formNavigation(page, () => dialog.getByRole('button', { name: 'Continue', exact: true }).click());
+  phase = disablePhase + ': verify disabled registry state';
   await packageState(page, id, version, 'disabled');
 }
 

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   landscaping-browser:
-    name: Core 2.6.2 + Landscaping 1.0.0 (${{ matrix.db }}, Chromium)
+    name: Core 2.6.2 + Landscaping 1.0.1 (${{ matrix.db }}, Chromium)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -37,18 +37,28 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: afterburn25/Core_Mods
-          ref: be009de567286b16ea60e4188b6e7eb34f482b83
+          ref: 149fd1ccc309bded49580979b227cbbaa782b224
           path: authoritative-modules
           persist-credentials: false
       - name: Confirm exact pinned runtime matches Core release input
         working-directory: core
         run: |
           set -euo pipefail
-          test "$(git -C ../authoritative-modules rev-parse HEAD)" = "be009de567286b16ea60e4188b6e7eb34f482b83"
+          test "$(git -C ../authoritative-modules rev-parse HEAD)" = "149fd1ccc309bded49580979b227cbbaa782b224"
           for path in addon.json assets migrations src views; do
             diff -qr "examples/industry-landscaping/$path" "../authoritative-modules/modules/industry-landscaping/$path"
           done
-          echo 'Exact documented Landscaping runtime matches Core snapshot'
+          # Validate actual release ZIP bytes and its deployable members as well.
+          release=../authoritative-modules/modules/industry-landscaping/releases/industry-landscaping-1.0.1.zip
+          printf '%s  %s\n' 04c0ce09b2e0d34d59a80c9bf68f43c529f787346270aaac9e8fed4b18b5ece4 "$release" | sha256sum -c -
+          extracted="$(mktemp -d)"
+          trap 'rm -rf "$extracted"' EXIT
+          unzip -q "$release" -d "$extracted"
+          test -z "$(find "$extracted" -type f -iname '*.zip' -print -quit)"
+          for path in addon.json assets migrations src views; do
+            diff -qr "examples/industry-landscaping/$path" "$extracted/$path"
+          done
+          echo 'Exact Landscaping 1.0.1 runtime, release ZIP and Core snapshot match'
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'

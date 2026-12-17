@@ -1,6 +1,25 @@
 # Landscaping Website 1.0
 
-## Release source
+## 2026-12-17 — 1.0.1 synchronization candidate
+
+- Module: `cajunwebpro/landscaping` 1.0.1
+- Core_Mods branch: `module/landscaping` at `149fd1ccc309bded49580979b227cbbaa782b224`
+- Module release SHA-256:
+  `04c0ce09b2e0d34d59a80c9bf68f43c529f787346270aaac9e8fed4b18b5ece4`
+- Core compatibility: unchanged (`>=2.0.7,<3.0.0`); Module API 1.
+- Module PR #4 exact-head CI: [run 50107057504](https://github.com/afterburn25/Core_Mods/actions/runs/50107057504).
+
+The installed Core 2.6.2 browser gate exposed a mobile heading overflow
+on both native databases. 1.0.1 adjusts heading scale and wrapping at
+narrow widths without suppressing visible content or changing desktop
+typography, schema, permissions, or the separately packaged theme versions.
+The Core sync replaces only the two runtime files changed upstream, verifies
+the entire snapshot and release ZIP digest against the
+documented commit, and requires all exact-head Core/Catering/Landscaping
+workflows to pass. Hosted installation and alternate-theme browser review
+remain open.
+
+## Historical 1.0.0 release source
 
 - Module: `cajunwebpro/landscaping` 1.0.0
 - Core_Mods branch: `module/landscaping`

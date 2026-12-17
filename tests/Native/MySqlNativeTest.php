@@ -200,7 +200,7 @@ final class MySqlNativeTest extends TestCase
             $tmp . '/op.lock'
         );
 
-        $stable = $this->landscapingZip($tmp . '/landscaping-1.0.0.zip');
+        $stable = $this->landscapingZip($tmp . '/landscaping-1.0.1.zip');
         [, $error] = $manager->stage($stable);
         $this->assertNull($error);
         [$ok, $error] = $manager->install('cajunwebpro/landscaping');
@@ -241,7 +241,7 @@ final class MySqlNativeTest extends TestCase
         $this->assertFalse($ok);
         $this->assertStringContainsString('Previous package files were restored', (string) $error);
         $this->assertSame('enabled', $this->packageState('cajunwebpro/landscaping'));
-        $this->assertSame('1.0.0', $this->db->fetchColumn(
+        $this->assertSame('1.0.1', $this->db->fetchColumn(
             'SELECT version FROM `' . $this->db->table('packages') . '` WHERE package_id = ?',
             ['cajunwebpro/landscaping']
         ));
@@ -373,7 +373,7 @@ final class MySqlNativeTest extends TestCase
         $this->assertSame('2.1.2', $db->fetchColumn(
             'SELECT version FROM ' . $db->table('packages') . ' WHERE package_id=?', [$catering]
         ));
-        $this->assertSame('1.0.0', $db->fetchColumn(
+        $this->assertSame('1.0.1', $db->fetchColumn(
             'SELECT version FROM ' . $db->table('packages') . ' WHERE package_id=?', [$landscaping]
         ));
         $this->assertTrue($db->tableExists('catering_menu_items'));
@@ -455,7 +455,7 @@ final class MySqlNativeTest extends TestCase
             $relative = str_replace('\\', '/', substr($file->getPathname(), strlen($source) + 1));
             if ($relative === 'addon.json' && $failingMigration) {
                 $manifest = json_decode((string) file_get_contents($file->getPathname()), true);
-                $manifest['version'] = '1.0.1';
+                $manifest['version'] = '1.0.2';
                 $zip->addFromString(
                     'landscaping/addon.json',
                     json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n"

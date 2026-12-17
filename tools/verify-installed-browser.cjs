@@ -1,6 +1,6 @@
 'use strict';
 
-// CI-only browser check of the already-installed, exact Catering artifact.
+// CI-only browser check of already-installed industry artifacts.
 // Fixed loopback endpoints and disposable fixture credentials; no live hosts.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,6 +13,7 @@ const mode = process.argv[4] ?? 'root';
 const fixtures = {
   root: { frontend: 8112, backend: 8113, basePath: '', username: 'ci-owner', password: 'ci-acceptance-pass-1' },
   subfolder: { frontend: 8103, backend: 8104, basePath: '/catering', username: 'ci-subfolder', password: 'ci-subfolder-test-only-1' },
+  landscaping: { frontend: 8103, backend: 8104, basePath: '/landscaping', username: 'ci-subfolder', password: 'ci-subfolder-test-only-1' },
 };
 assert.ok(Object.hasOwn(fixtures, mode), 'Unknown browser fixture');
 const fixture = fixtures[mode];
@@ -53,6 +54,77 @@ async function go(page, path) {
   assert.ok(appRoute(new URL(page.url())) !== null, 'Navigation escaped installed base path');
 }
 
+// Both fixtures use real public form submissions and persisted admin changes,
+// never browser-side success stubs. No test submits to an external service.
+async function submitLandscapingEstimate(page, viewport) {
+  phase = viewport.name + ': landscaping public routes';
+  for (const path of ['/services', '/services/lawn-maintenance', '/projects',
+    '/maintenance-plans', '/service-areas', '/seasonal-services', '/about', '/contact']) {
+    await go(page, path);
+    assert.equal(appRoute(new URL(page.url())), path, 'Public route redirected unexpectedly');
+    await visible(page.locator('main h1').first(), 'Industry public heading missing');
+  }
+  phase = viewport.name + ': public estimate request';
+  await go(page, '/');
+  const estimateLink = page.getByRole('link', { name: 'Transform My Yard →', exact: true });
+  await Promise.all([
+    page.waitForURL(u => appRoute(u) === '/request-estimate', { timeout: 30000 }),
+    estimateLink.click(),
+  ]);
+  const form = page.locator('form.l-estimate-form');
+  await visible(form, 'Estimate form absent');
+  const name = 'CI browser estimate ' + viewport.name;
+  for (const [field, value] of Object.entries({
+    name, email: viewport.name + '@example.test', phone: '555-0100',
+    address: '100 Fixture Street', city: 'Test City', state: 'LA', zip: '70000',
+    message: 'Synthetic browser acceptance request',
+  })) {
+    await form.locator('[name="' + field + '"]').fill(value);
+  }
+  await form.locator('[name="service_interest"]').selectOption('Lawn Maintenance');
+  await form.locator('[name="consent"]').check();
+  await Promise.all([
+    page.waitForURL(u => appRoute(u) === '/request-estimate' && u.searchParams.get('sent') === '1',
+      { timeout: 30000 }),
+    form.getByRole('button', { name: 'Send estimate request' }).click(),
+  ]);
+  await visible(page.getByRole('heading', { name: 'Request received.' }), 'Estimate confirmation missing');
+  return name;
+}
+
+async function reviewLandscapingEstimate(page, viewport, name) {
+  phase = viewport.name + ': landscaping admin routes';
+  for (const [screen, heading] of Object.entries({
+    services: 'Services', projects: 'Projects', plans: 'Maintenance Plans',
+    areas: 'Service Areas', seasonal: 'Seasonal Services', settings: 'Landscaping Settings',
+  })) {
+    const path = '/admin/landscaping/' + screen;
+    await go(page, path);
+    assert.equal(appRoute(new URL(page.url())), path, 'Module admin route redirected unexpectedly');
+    await visible(page.locator('#admin-content'), 'Module admin shell absent');
+    await visible(page.getByRole('heading', { level: 1, name: heading, exact: true }), 'Module admin heading absent');
+  }
+  phase = viewport.name + ': review and save estimate';
+  const path = '/admin/landscaping/estimates';
+  await go(page, path);
+  const card = page.locator('article.card').filter({
+    has: page.getByRole('heading', { name: name + ' · Lawn Maintenance', exact: true }),
+  });
+  await visible(card, 'Submitted estimate not found in admin');
+  const notes = 'Reviewed in isolated browser acceptance: ' + viewport.name;
+  await card.locator('select[name="status"]').selectOption('reviewing');
+  await card.locator('textarea[name="admin_notes"]').fill(notes);
+  await Promise.all([
+    page.waitForURL(u => appRoute(u) === path && u.searchParams.get('saved') === '1',
+      { timeout: 30000 }),
+    card.getByRole('button', { name: 'Save lead', exact: true }).click(),
+  ]);
+  await visible(page.getByText('Estimate lead updated.', { exact: true }), 'Save confirmation absent');
+  await go(page, path);
+  assert.equal(await card.locator('select[name="status"]').inputValue(), 'reviewing', 'Lead status not persisted');
+  assert.equal(await card.locator('textarea[name="admin_notes"]').inputValue(), notes, 'Lead notes not persisted');
+}
+
 async function runViewport(browser, viewport) {
   const context = await browser.newContext({
     viewport: { width: viewport.width, height: viewport.height },
@@ -66,11 +138,15 @@ async function runViewport(browser, viewport) {
   const page = await context.newPage();
   const errors = [];
   const coreAssets = new Map();
+  let landscapingCss = false;
   page.on('pageerror', () => errors.push('browser page error'));
   page.on('response', response => {
     const parsed = new URL(response.url());
     if (parsed.origin !== origin) return;
     const route = appRoute(parsed);
+    if (route && route.endsWith('/assets/css/landscaping.css') && response.status() === 200) {
+      landscapingCss = true;
+    }
     if (route === '/_a/core/css/admin.css' || route === '/_a/core/js/admin.js') {
       coreAssets.set(route, response.status());
     }
@@ -79,11 +155,14 @@ async function runViewport(browser, viewport) {
     phase = viewport.name + ': public home';
     await go(page, '/');
     await visible(page.locator('h1').first(), 'Public heading missing');
-    assert.ok((await page.locator('body').innerText()).includes('Catering'),
-      'Installed Catering content missing');
+    assert.ok((await page.locator('body').innerText()).includes(mode === 'landscaping' ? 'Landscaping' : 'Catering'),
+      'Installed industry content missing');
+    if (mode === 'landscaping') assert.ok(landscapingCss, 'Landscaping stylesheet did not load');
     assert.ok(await page.evaluate(() =>
       document.documentElement.scrollWidth <= innerWidth + 4),
     'Public page overflows viewport');
+
+    const estimateName = mode === 'landscaping' ? await submitLandscapingEstimate(page, viewport) : null;
 
     // An unauthenticated protected route must redirect to the sign-in form.
     phase = viewport.name + ': anonymous admin';
@@ -121,6 +200,7 @@ async function runViewport(browser, viewport) {
       await page.keyboard.press('Escape');
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     }
+    if (estimateName !== null) await reviewLandscapingEstimate(page, viewport, estimateName);
     phase = viewport.name + ': account menu and sign out';
     const accountMenu = page.locator('details.account-menu > summary');
     await visible(accountMenu, 'Account menu missing');
@@ -134,6 +214,10 @@ async function runViewport(browser, viewport) {
     phase = viewport.name + ': post-logout protection';
     await go(page, '/admin');
     await visible(page.getByRole('heading', { name: 'Administrator sign in' }), 'Session survived logout');
+    if (mode === 'landscaping') {
+      await go(page, '/admin/landscaping/estimates');
+      await visible(page.getByRole('heading', { name: 'Administrator sign in' }), 'Private estimates exposed after logout');
+    }
     assert.equal(errors.length, 0, 'Unhandled browser JavaScript errors');
     console.log('PASS: installed browser acceptance ' + mode + ' ' + viewport.name);
   } finally {

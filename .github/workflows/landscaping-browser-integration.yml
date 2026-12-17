@@ -1,0 +1,88 @@
+name: Landscaping 1.0 installed browser integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  landscaping-browser:
+    name: Core 2.6.2 + Landscaping 1.0.0 (${{ matrix.db }}, Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        db: ['mysql:8.4', 'mariadb:11.4']
+    services:
+      db:
+        image: ${{ matrix.db }}
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: '1'
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MYSQL_DATABASE: wc_landscaping_browser
+          MARIADB_DATABASE: wc_landscaping_browser
+        ports: ['3306:3306']
+    steps:
+      - name: Check out Core under test
+        uses: actions/checkout@v4
+        with:
+          path: core
+          persist-credentials: false
+      - name: Check out documented authoritative Landscaping release
+        uses: actions/checkout@v4
+        with:
+          repository: afterburn25/Core_Mods
+          ref: be009de567286b16ea60e4188b6e7eb34f482b83
+          path: authoritative-modules
+          persist-credentials: false
+      - name: Confirm exact pinned runtime matches Core release input
+        working-directory: core
+        run: |
+          set -euo pipefail
+          test "$(git -C ../authoritative-modules rev-parse HEAD)" = "be009de567286b16ea60e4188b6e7eb34f482b83"
+          for path in addon.json assets migrations src views; do
+            diff -qr "examples/industry-landscaping/$path" "../authoritative-modules/modules/industry-landscaping/$path"
+          done
+          echo 'Exact documented Landscaping runtime matches Core snapshot'
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, openssl, pdo_mysql, pdo_sqlite, fileinfo, gd, intl, zip
+          coverage: none
+      - name: Build exact current keyless Landscaping TEST-BUNDLE
+        working-directory: core
+        run: |
+          set -euo pipefail
+          composer install --no-interaction --prefer-dist
+          php tools/release-gate.php
+          php tools/build-packages.php test-bundle landscaping /tmp/landscaping-browser-dist
+      - name: Wait for native database
+        run: |
+          php -r '
+            $deadline=time()+60;
+            do {
+              try {
+                new PDO("mysql:host=127.0.0.1;port=3306;dbname=wc_landscaping_browser","root","");
+                echo "Database ready\n";exit(0);
+              } catch (Throwable $e) {usleep(500000);}
+            } while (time()<$deadline);
+            fwrite(STDERR,"Database unavailable\n");exit(1);'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned Chromium automation tooling
+        run: |
+          set -euo pipefail
+          npm install --prefix /tmp/wc-browser --no-save --no-audit --no-fund playwright@1.66.0
+          /tmp/wc-browser/node_modules/.bin/playwright install --with-deps chromium
+      - name: Install Landscaping artifact and exercise real browser estimate workflow
+        working-directory: core
+        run: |
+          set -euo pipefail
+          NODE_PATH=/tmp/wc-browser/node_modules bash tools/verify-subfolder-artifact.sh \
+            /tmp/landscaping-browser-dist/Website-Core-landscaping-*-TEST-BUNDLE.zip --landscaping-browser

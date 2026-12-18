@@ -248,10 +248,16 @@ async function switchIndustries(page, viewport, estimateName) {
   if (viewport.name === 'desktop') {
     phase = viewport.name + ': create catering category via browser';
     const editor = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Add a category$/ }) });
+    phase = viewport.name + ': open legacy category form';
     await editor.locator('summary').click();
-    await editor.getByLabel('Category name').fill(category);
-    await editor.getByLabel('Description', { exact: true }).fill('Retain historical customer catalog across signed upgrades');
-    await formNavigation(page, () => editor.getByRole('button', { name: 'Add category' }).click());
+    const form = editor.locator('form').filter({ has: page.locator('input[name="action"][value="add_category"]') });
+    phase = viewport.name + ': fill legacy category name';
+    await form.locator('input[name="name"]').fill(category);
+    phase = viewport.name + ': fill legacy category description';
+    await form.locator('textarea[name="description"]').fill('Retain historical customer catalog across signed upgrades');
+    phase = viewport.name + ': submit legacy category';
+    await formNavigation(page, () => form.getByRole('button', { name: 'Add category' }).click());
+    phase = viewport.name + ': confirm saved legacy category';
     await visible(page.getByText('Menu changes saved.', { exact: true }), 'Category save confirmation missing');
   }
   phase = viewport.name + ': verify retained catering category';

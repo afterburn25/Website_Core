@@ -4,6 +4,8 @@
 // Fixed loopback endpoints and disposable fixture credentials; no live hosts.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
 const http = require('node:http');
 const https = require('node:https');
 const { chromium } = require('playwright');
@@ -335,6 +337,153 @@ async function switchIndustries(page, viewport, estimateName) {
   console.log('PASS: installed industry switch ' + viewport.name);
 }
 
+// Restrict destructive recovery checks to the exact disposable switch fixture.
+function recoveryWorkspace() {
+  assert.equal(mode, 'landscaping');
+  assert.equal(switchArchives.length, 4);
+  const workspace = path.dirname(switchArchives[0]);
+  assert.match(workspace, /^\/tmp\/wc-subfolder-[A-Za-z0-9]+$/);
+  assert.equal(fs.realpathSync(workspace), workspace);
+  for (const [i, name] of ['catering-unsigned.zip', 'catering-legacy-signed.zip',
+    'catering-signed.zip', 'catering-failure-signed.zip'].entries()) {
+    assert.equal(switchArchives[i], path.join(workspace, name));
+    assert.equal(fs.realpathSync(switchArchives[i]), switchArchives[i]);
+    assert.ok(fs.lstatSync(switchArchives[i]).isFile());
+  }
+  const site = path.join(workspace, 'www', 'landscaping');
+  for (const p of [site, path.join(site, 'upload'), path.join(site, 'storage')]) {
+    assert.equal(fs.realpathSync(p), p);
+    assert.ok(fs.lstatSync(p).isDirectory());
+  }
+  assert.ok(fs.lstatSync(path.join(site, 'config', 'installed.lock')).isFile());
+  return { workspace, site };
+}
+
+async function backupNames(page) {
+  const names = await page.locator('article.backup-card input[name="name"]')
+    .evaluateAll(inputs => [...new Set(inputs.map(input => input.value))].sort());
+  for (const name of names) assert.match(name, /^backup-\d{8}-\d{6}-[0-9a-f]{6}\.zip$/);
+  return names;
+}
+
+async function newBackup(page, previous) {
+  const names = await backupNames(page);
+  assert.equal(names.length, previous.length + 1, 'Expected exactly one additional recovery point');
+  assert.ok(previous.every(name => names.includes(name)), 'Existing recovery point disappeared');
+  const [name] = names.filter(name => !previous.includes(name));
+  const card = page.locator('article.backup-card').filter({ has: page.getByText(name, { exact: true }) });
+  await visible(card.locator('.badge').filter({ hasText: /^Verified$/ }), 'Recovery point not verified');
+  return { name, card, names };
+}
+
+function archiveDigest(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+async function backupRecovery(page, viewport, estimateName) {
+  phase = viewport.name + ': isolated recovery fixture';
+  const { workspace, site } = recoveryWorkspace();
+  const backupDir = path.join(site, 'storage', 'backups');
+  const file = path.join(site, 'upload', 'ci-browser-restore-' + viewport.name + '.txt');
+  const original = 'CI synthetic upload before restore: ' + viewport.name + '\n';
+  const changed = 'CI synthetic upload after backup: ' + viewport.name + '\n';
+  const notes = 'Reviewed in isolated browser acceptance: ' + viewport.name;
+  const changedNotes = 'Changed after browser backup: ' + viewport.name;
+  const estimatePath = '/admin/landscaping/estimates';
+  const backupPath = '/admin/backups';
+  const lead = page.locator('article.card').filter({
+    has: page.getByRole('heading', { name: estimateName + ' · Lawn Maintenance', exact: true }),
+  });
+  const noteField = lead.locator('textarea[name="admin_notes"]');
+  const checkLead = async expected => {
+    await go(page, estimatePath);
+    await visible(lead, 'Recovery estimate missing');
+    assert.equal(await lead.locator('select[name="status"]').inputValue(), 'reviewing');
+    assert.equal(await noteField.inputValue(), expected, 'Recovery estimate notes differ');
+  };
+  const archivePath = name => {
+    assert.equal(fs.realpathSync(backupDir), backupDir);
+    const file = path.join(backupDir, name);
+    assert.equal(fs.realpathSync(file), file);
+    assert.ok(fs.lstatSync(file).isFile());
+    return file;
+  };
+  fs.writeFileSync(file, original, { flag: 'wx', mode: 0o600 });
+  const maintenance = path.join(site, 'storage', 'maintenance.flag');
+  assert.ok(!fs.existsSync(maintenance), 'Fixture already in maintenance');
+
+  phase = viewport.name + ': create verified recovery point';
+  await checkLead(notes);
+  await go(page, backupPath);
+  await visible(page.getByText('Local only', { exact: true }), 'Fixture must not replicate off-site');
+  const before = await backupNames(page);
+  await formNavigation(page, () => page.getByRole('button', { name: 'Create backup now', exact: true }).click());
+  assert.equal(appRoute(new URL(page.url())), backupPath);
+  await visible(page.locator('.flash-ok').filter({ hasText: 'Backup created and verified:' }), 'Backup creation failed');
+  const originalBackup = await newBackup(page, before);
+
+  phase = viewport.name + ': owner downloads verified archive';
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 30000 }),
+    originalBackup.card.getByRole('link', { name: 'Download', exact: true }).click(),
+  ]);
+  assert.equal(download.suggestedFilename(), originalBackup.name);
+  const downloaded = path.join(workspace, 'downloaded-backup-' + viewport.name + '.zip');
+  assert.ok(!fs.existsSync(downloaded));
+  await download.saveAs(downloaded);
+  fs.chmodSync(downloaded, 0o600);
+  assert.equal(await download.failure(), null);
+  const digest = archiveDigest(downloaded);
+  assert.equal(archiveDigest(archivePath(originalBackup.name)), digest, 'Download bytes differ from server archive');
+
+  phase = viewport.name + ': mutate live data and upload';
+  await checkLead(notes);
+  await noteField.fill(changedNotes);
+  await formNavigation(page, () => lead.getByRole('button', { name: 'Save lead', exact: true }).click());
+  await visible(page.getByText('Estimate lead updated.', { exact: true }), 'Recovery mutation was not saved');
+  await checkLead(changedNotes);
+  fs.writeFileSync(file, changed);
+  assert.equal(fs.readFileSync(file, 'utf8'), changed);
+  await go(page, backupPath);
+  assert.deepEqual(await backupNames(page), originalBackup.names);
+
+  phase = viewport.name + ': cancel restore without changing state';
+  const dialog = page.locator('dialog[data-confirm-dialog]');
+  const restoreButton = originalBackup.card.getByRole('button', { name: 'Restore', exact: true });
+  await restoreButton.click();
+  await visible(dialog, 'Restore confirmation absent');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await go(page, backupPath);
+  assert.deepEqual(await backupNames(page), originalBackup.names, 'Canceled restore created a snapshot');
+  await checkLead(changedNotes);
+  assert.equal(fs.readFileSync(file, 'utf8'), changed);
+  assert.ok(!fs.existsSync(maintenance));
+
+  phase = viewport.name + ': restore and retain pre-restore safety point';
+  await go(page, backupPath);
+  await restoreButton.click();
+  await visible(dialog, 'Restore confirmation absent');
+  await formNavigation(page, () => dialog.getByRole('button', { name: 'Continue', exact: true }).click());
+  assert.equal(appRoute(new URL(page.url())), backupPath);
+  const success = page.locator('.flash-ok').filter({ hasText: 'Backup restored. Pre-restore safety snapshot:' });
+  await visible(success, 'Restore did not report success');
+  const safety = await newBackup(page, originalBackup.names);
+  assert.ok((await success.innerText()).includes(safety.name), 'Safety snapshot name differs');
+  const safetyFile = path.join(workspace, 'safety-backup-' + viewport.name + '.zip');
+  fs.copyFileSync(archivePath(safety.name), safetyFile, fs.constants.COPYFILE_EXCL);
+  fs.chmodSync(safetyFile, 0o600);
+  assert.equal(archiveDigest(archivePath(originalBackup.name)), digest, 'Restore changed source archive');
+  assert.ok(!fs.existsSync(maintenance), 'Restore left maintenance enabled');
+  assert.equal(fs.readFileSync(file, 'utf8'), original, 'Restore did not recover upload bytes');
+
+  phase = viewport.name + ': post-restore live application data';
+  await checkLead(notes);
+  await go(page, '/request-estimate');
+  await visible(page.locator('form.l-estimate-form'), 'Public industry form unavailable after recovery');
+  return originalBackup.name;
+}
+
 async function runViewport(browser, viewport) {
   const context = await browser.newContext({
     viewport: { width: viewport.width, height: viewport.height },
@@ -439,9 +588,13 @@ async function runViewport(browser, viewport) {
       await page.keyboard.press('Escape');
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     }
+    let recoveryName = null;
     if (estimateName !== null) {
       await reviewLandscapingEstimate(page, viewport, estimateName);
-      if (switchArchives.length === 4) await switchIndustries(page, viewport, estimateName);
+      if (switchArchives.length === 4) {
+        await switchIndustries(page, viewport, estimateName);
+        recoveryName = await backupRecovery(page, viewport, estimateName);
+      }
     }
     phase = viewport.name + ': account menu and sign out';
     const accountMenu = page.locator('details.account-menu > summary');
@@ -459,6 +612,14 @@ async function runViewport(browser, viewport) {
     if (mode === 'landscaping') {
       await go(page, '/admin/landscaping/estimates');
       await visible(page.getByRole('heading', { name: 'Administrator sign in' }), 'Private estimates exposed after logout');
+    }
+    if (recoveryName !== null) {
+      phase = viewport.name + ': anonymous backup download protection';
+      const response = await page.request.get(url('/admin/backups/download') + '&name=' + encodeURIComponent(recoveryName),
+        { maxRedirects: 0 });
+      assert.ok([302, 303, 403].includes(response.status()), 'Anonymous download was not refused');
+      assert.ok(!String(response.headers()['content-type']).includes('application/zip'));
+      await response.dispose();
     }
     assert.equal(errors.length, 0, 'Unhandled browser JavaScript errors');
     console.log('PASS: installed browser acceptance ' + mode + ' ' + viewport.name);

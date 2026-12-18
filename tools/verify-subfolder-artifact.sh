@@ -255,4 +255,42 @@ if [ "${2:-}" = '--landscaping-switch-browser' ]; then
       }
     }
     echo "Restored package manifest and signed runtime file hashes verified\n";' "$workspace/catering-signed.zip" "$site"
+  # Independently inspect the privately downloaded archive and the actual
+  # safety snapshot; never publish these archives (they include fixture config).
+  for viewport in desktop mobile; do
+    python3 tools/verify-backup-offline.py "$workspace/downloaded-backup-$viewport.zip"
+    python3 tools/verify-backup-offline.py "$workspace/safety-backup-$viewport.zip"
+  done
+  python3 - "$workspace" "$site" <<'PY'
+import json
+from pathlib import Path
+import sys
+from zipfile import ZipFile
+
+workspace, site = map(Path, sys.argv[1:])
+for viewport in ("desktop", "mobile"):
+    name = f"ci-browser-restore-{viewport}.txt"
+    original = f"CI synthetic upload before restore: {viewport}\n".encode()
+    changed = f"CI synthetic upload after backup: {viewport}\n".encode()
+    notes = f"Reviewed in isolated browser acceptance: {viewport}"
+    changed_notes = f"Changed after browser backup: {viewport}"
+    literal = lambda value: ("X'" + value.encode().hex() + "'").encode()
+    for label, expected_file, expected_notes, absent_notes in (
+        ("downloaded", original, notes, changed_notes),
+        ("safety", changed, changed_notes, notes),
+    ):
+        with ZipFile(workspace / f"{label}-backup-{viewport}.zip") as archive:
+            meta = json.loads(archive.read("meta.json"))
+            assert {"wc_landscaping_estimates", "wc_catering_menu_categories"} <= set(meta["tables"]), "Industry tables missing from backup"
+            assert archive.read(f"files/upload/{name}") == expected_file, "Unexpected archived upload"
+            sql = archive.read("db.sql")
+            lead_rows = [line for line in sql.splitlines()
+                         if line.startswith(b"INSERT INTO `wc_landscaping_estimates` ")
+                         and literal(f"CI browser estimate {viewport}") in line]
+            assert len(lead_rows) == 1, "Expected one archived fixture lead"
+            assert literal(expected_notes) in lead_rows[0] and literal(absent_notes) not in lead_rows[0], "Unexpected archived lead notes"
+    assert (site / "upload" / name).read_bytes() == original, "Restored upload differs"
+assert not (site / "storage" / "maintenance.flag").exists(), "Maintenance flag remains"
+print("Recovery proof: independently verified downloaded and safety snapshots, archived lead notes and restored uploads")
+PY
 fi

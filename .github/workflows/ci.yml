@@ -318,6 +318,9 @@ jobs:
           kill $MOCK_PID $SITE_PID 2>/dev/null || true
           echo "licensed bundle acceptance OK"
 
+      - name: Exact commercial Catering and Landscaping archive installer acceptance (mock API)
+        run: bash tools/verify-commercial-bundle-install.sh
+
       - name: Keyless TEST-BUNDLE install acceptance through SSL proxy contract (real MySQL)
         run: |
           set -ex

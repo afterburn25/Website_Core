@@ -18,7 +18,7 @@ const fixtures = {
 assert.ok(Object.hasOwn(fixtures, mode), 'Unknown browser fixture');
 const fixture = fixtures[mode];
 const switchArchives = process.argv.slice(5);
-assert.ok(switchArchives.length === 0 || (mode === 'landscaping' && switchArchives.length === 2),
+assert.ok(switchArchives.length === 0 || (mode === 'landscaping' && switchArchives.length === 4),
   'Unexpected industry switch fixture');
 const origin = 'https://127.0.0.1:' + fixture.frontend;
 const url = (path) => origin + fixture.basePath + '/index.php?p=' + path;
@@ -206,32 +206,34 @@ async function switchIndustries(page, viewport, estimateName) {
   await go(page, modulePage);
   await packageState(page, landscapingId, '1.0.1', 'enabled');
   let cateringState = 'disabled';
+  let cateringVersion = '2.1.2';
   if (viewport.name === 'desktop') {
     phase = viewport.name + ': strict unsigned module rejection';
     await uploadPackage(page, switchArchives[0]);
     assert.ok((await page.locator('.flash-error').first().innerText()).includes('Unsigned package'),
       'Strict trust did not report unsigned rejection');
     assert.equal(await packageRow(page, cateringId).count(), 0, 'Unsigned module was staged');
-    phase = viewport.name + ': stage and install signed module';
+    phase = viewport.name + ': stage and install signed historical module';
+    cateringVersion = '2.0.2';
     await uploadPackage(page, switchArchives[1]);
-    const staged = await packageState(page, cateringId, '2.1.2', 'staged');
+    const staged = await packageState(page, cateringId, cateringVersion, 'staged');
     await formNavigation(page, () => staged.getByRole('button', { name: 'Install', exact: true }).click());
-    await packageState(page, cateringId, '2.1.2', 'installed');
+    await packageState(page, cateringId, cateringVersion, 'installed');
     cateringState = 'installed';
   }
 
   phase = viewport.name + ': prevent two enabled industries';
-  await enablePackage(page, cateringId, '2.1.2', cateringState);
+  await enablePackage(page, cateringId, cateringVersion, cateringState);
   assert.ok((await page.locator('.flash-error').first().innerText()).includes('Disable the active industry package'),
     'Second industry activation was not refused');
-  await packageState(page, cateringId, '2.1.2', cateringState);
+  await packageState(page, cateringId, cateringVersion, cateringState);
   await packageState(page, landscapingId, '1.0.1', 'enabled');
 
   phase = viewport.name + ': disable landscaping and confirm cancellation';
   await disablePackage(page, landscapingId, '1.0.1', true);
   phase = viewport.name + ': enable catering';
-  await enablePackage(page, cateringId, '2.1.2', cateringState);
-  await packageState(page, cateringId, '2.1.2', 'enabled');
+  await enablePackage(page, cateringId, cateringVersion, cateringState);
+  await packageState(page, cateringId, cateringVersion, 'enabled');
   await packageState(page, landscapingId, '1.0.1', 'disabled');
   phase = viewport.name + ': inactive landscaping routes';
   await checkInactive(page, '/request-estimate');
@@ -246,14 +248,71 @@ async function switchIndustries(page, viewport, estimateName) {
   if (viewport.name === 'desktop') {
     phase = viewport.name + ': create catering category via browser';
     const editor = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Add a category$/ }) });
+    phase = viewport.name + ': open legacy category form';
     await editor.locator('summary').click();
-    await editor.getByLabel('Category name').fill(category);
-    await formNavigation(page, () => editor.getByRole('button', { name: 'Add category' }).click());
+    const form = editor.locator('form').filter({ has: page.locator('input[name="action"][value="add_category"]') });
+    phase = viewport.name + ': fill legacy category name';
+    await form.locator('input[name="name"]').fill(category);
+    phase = viewport.name + ': fill legacy category description';
+    await form.locator('textarea[name="description"]').fill('Retain historical customer catalog across signed upgrades');
+    phase = viewport.name + ': submit legacy category';
+    await formNavigation(page, () => form.getByRole('button', { name: 'Add category' }).click());
+    phase = viewport.name + ': confirm saved legacy category';
     await visible(page.getByText('Menu changes saved.', { exact: true }), 'Category save confirmation missing');
   }
   phase = viewport.name + ': verify retained catering category';
   await go(page, '/admin/catering/menus');
   await visible(page.getByRole('cell', { name: category, exact: true }), 'Catering category missing after activation');
+
+  if (viewport.name === 'desktop') {
+    // Stage the new version, then prove enabled state, working routes and
+    // the exact category created through the legacy administrator.
+    phase = viewport.name + ': stage exact signed Catering 2.1.2 upgrade';
+    await go(page, modulePage);
+    await uploadPackage(page, switchArchives[2]);
+    let staged = await packageState(page, cateringId, '2.1.2', 'staged');
+    phase = viewport.name + ': apply signed upgrade';
+    await formNavigation(page, () => staged.getByRole('button', { name: 'Upgrade', exact: true }).click());
+    phase = viewport.name + ': signed upgrade outcome';
+    // Core flashes also contain a dismiss button (×), so the entire
+    // element's text is not an exact match for the message alone.
+    const success = page.locator('.flash-ok').filter({ hasText: 'Install complete.' });
+    const error = page.locator('.flash-error');
+    if (await error.count()) {
+      // Report only fixed classifications, never raw flash contents.
+      const message = await error.first().innerText();
+      const known = ['Package migration failed', 'integrity', 'License', 'Staged files not found',
+        'Previous package files were restored', 'Could not replace', 'Could not install'];
+      console.error('Upgrade error classes: ' + JSON.stringify(known.filter(token => message.toLowerCase().includes(token.toLowerCase()))));
+    }
+    await visible(success, 'Upgrade confirmation absent');
+    phase = viewport.name + ': verify signed upgrade registry state';
+    await packageState(page, cateringId, '2.1.2', 'enabled');
+    await packageState(page, landscapingId, '1.0.1', 'disabled');
+    phase = viewport.name + ': verify working upgraded module and retained category';
+    await go(page, '/menus');
+    await visible(page.locator('h1').first(), 'Upgraded public menu missing');
+    await go(page, '/admin/catering/menus');
+    await visible(page.getByRole('cell', { name: category, exact: true }), 'Category missing after upgrade');
+
+    phase = viewport.name + ': stage signed browser-only failing 2.1.3 upgrade';
+    await go(page, modulePage);
+    await uploadPackage(page, switchArchives[3]);
+    staged = await packageState(page, cateringId, '2.1.3', 'staged');
+    phase = viewport.name + ': reject failed migration and restore previous package';
+    await formNavigation(page, () => staged.getByRole('button', { name: 'Upgrade', exact: true }).click());
+    const failure = await page.locator('.flash-error').first().innerText();
+    assert.ok(failure.includes('intentional browser rehearsal failure')
+      && failure.includes('Previous package files were restored.'), 'Expected rollback confirmation absent');
+    await packageState(page, cateringId, '2.1.2', 'enabled');
+    await packageState(page, landscapingId, '1.0.1', 'disabled');
+    phase = viewport.name + ': verify restored routes and historical category';
+    await go(page, '/menus');
+    await visible(page.locator('h1').first(), 'Restored public menu missing');
+    await go(page, '/admin/catering/menus');
+    await visible(page.getByRole('cell', { name: category, exact: true }), 'Category missing after rollback');
+    console.log('PASS: installed signed Catering 2.0.2 to 2.1.2 upgrade and failing migration rollback');
+  }
 
   phase = viewport.name + ': return to landscaping';
   await go(page, modulePage);
@@ -382,7 +441,7 @@ async function runViewport(browser, viewport) {
     }
     if (estimateName !== null) {
       await reviewLandscapingEstimate(page, viewport, estimateName);
-      if (switchArchives.length === 2) await switchIndustries(page, viewport, estimateName);
+      if (switchArchives.length === 4) await switchIndustries(page, viewport, estimateName);
     }
     phase = viewport.name + ': account menu and sign out';
     const accountMenu = page.locator('details.account-menu > summary');

@@ -169,7 +169,7 @@ if [ "${2:-}" = '--browser' ] || [ "${2:-}" = '--landscaping-browser' ] || [ "${
   php_args=()
   if [ "${2:-}" = '--landscaping-switch-browser' ]; then
     php tools/prepare-industry-switch-fixture.php "$workspace"
-    browser_args+=("$workspace/catering-unsigned.zip" "$workspace/catering-signed.zip")
+    browser_args+=("$workspace/catering-unsigned.zip" "$workspace/catering-legacy-signed.zip" "$workspace/catering-signed.zip" "$workspace/catering-failure-signed.zip")
     php_args+=(-d upload_max_filesize=16M -d post_max_size=20M)
   fi
   # Model a host with reasonable package upload limits; the Core inspector
@@ -214,17 +214,45 @@ if [ "${2:-}" = '--landscaping-switch-browser' ]; then
         fwrite(STDERR,"Industry final state incorrect\n");exit(1);
       }
     }
-    $q=$db->prepare("SELECT COUNT(*) FROM wc_catering_menu_categories WHERE name=?");
-    $q->execute(["CI browser switch category"]);
+    $q=$db->prepare("SELECT COUNT(*) FROM wc_catering_menu_categories WHERE name=? AND description=?");
+    $q->execute(["CI browser switch category","Retain historical customer catalog across signed upgrades"]);
     if((int)$q->fetchColumn()!==1){
       fwrite(STDERR,"Catering category was lost/duplicated on switching\n");exit(1);
     }
     $q=$db->prepare("SELECT COUNT(*) FROM wc_package_journal WHERE package_id=? AND operation=? AND result=?");
-    foreach([["stage","rejected",1],["stage","ok",1],["install","ok",1],["enable","ok",2],["disable","ok",2]] as [$op,$result,$minimum]){
+    foreach([["stage","rejected",1],["stage","ok",3],["install","ok",1],["upgrade.start","ok",2],["upgrade","ok",1],["migrate","failed",1],["rollback","ok",1],["enable","ok",2],["disable","ok",2]] as [$op,$result,$minimum]){
       $q->execute(["cajunwebpro/catering",$op,$result]);
       if((int)$q->fetchColumn()<$minimum){
         fwrite(STDERR,"Industry switch lifecycle journal incomplete\n");exit(1);
       }
     }
-    echo "Industry switch DB proof: strict rejection, installed/disabled states, journal and retained category\n";'
+    $q=$db->prepare("SELECT COUNT(*) FROM wc_migrations WHERE migration_id=?");
+    $q->execute(["catering_9999_browser_rehearsal_failure"]);
+    if((int)$q->fetchColumn()!==0){
+      fwrite(STDERR,"Failed migration was incorrectly journaled as applied\n");exit(1);
+    }
+    echo "Industry switch/upgrade DB proof: strict rejection, final states, rollback journal and retained category\n";'
+  # Compare all restored installed members with the signed successful update.
+  # No path or customer data is printed.
+  php -r '
+    $zip = new ZipArchive();
+    if ($zip->open($argv[1]) !== true) exit(1);
+    $expected = $zip->getFromName("addon.json");
+    $zip->close();
+    $dir = $argv[2] . "/modules/industries/catering";
+    $actual = file_get_contents($dir . "/addon.json");
+    $manifest = json_decode($actual,true,512,JSON_THROW_ON_ERROR);
+    if ($expected !== $actual || ($manifest["version"]??null)!=="2.1.2"
+      || file_exists($dir . "/migrations/9999_browser_rehearsal_failure.php")
+      || glob($dir . ".old-*")!==[]) {
+      fwrite(STDERR,"Restored package manifest or rollback cleanup incorrect\n");exit(1);
+    }
+    $hashes=$manifest["integrity"]["files"]??[];
+    if (!$hashes) exit(1);
+    foreach ($hashes as $relative=>$hash) {
+      if(!is_file($dir . "/" . $relative)||hash_file("sha256",$dir . "/" . $relative)!==$hash) {
+        fwrite(STDERR,"Restored runtime member differs from signed upgrade\n");exit(1);
+      }
+    }
+    echo "Restored package manifest and signed runtime file hashes verified\n";' "$workspace/catering-signed.zip" "$site"
 fi

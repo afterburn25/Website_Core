@@ -273,7 +273,20 @@ async function switchIndustries(page, viewport, estimateName) {
     let staged = await packageState(page, cateringId, '2.1.2', 'staged');
     phase = viewport.name + ': apply signed upgrade';
     await formNavigation(page, () => staged.getByRole('button', { name: 'Upgrade', exact: true }).click());
-    await visible(page.getByText('Install complete.', { exact: true }), 'Upgrade confirmation absent');
+    phase = viewport.name + ': signed upgrade outcome';
+    // Core flashes also contain a dismiss button (×), so the entire
+    // element's text is not an exact match for the message alone.
+    const success = page.locator('.flash-ok').filter({ hasText: 'Install complete.' });
+    const error = page.locator('.flash-error');
+    if (await error.count()) {
+      // Report only fixed classifications, never raw flash contents.
+      const message = await error.first().innerText();
+      const known = ['Package migration failed', 'integrity', 'License', 'Staged files not found',
+        'Previous package files were restored', 'Could not replace', 'Could not install'];
+      console.error('Upgrade error classes: ' + JSON.stringify(known.filter(token => message.toLowerCase().includes(token.toLowerCase()))));
+    }
+    await visible(success, 'Upgrade confirmation absent');
+    phase = viewport.name + ': verify signed upgrade registry state';
     await packageState(page, cateringId, '2.1.2', 'enabled');
     await packageState(page, landscapingId, '1.0.1', 'disabled');
     phase = viewport.name + ': verify working upgraded module and retained category';

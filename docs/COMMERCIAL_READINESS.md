@@ -46,6 +46,37 @@ purchase/payment/license authorization lifecycle against the live
 nonproduction provider, and have counsel/owner approve legal terms.
 Never turn on live merchant transactions merely to satisfy tests.
 
+## Independent offline verification of commercial downloads
+
+Before installing a private licensed BUNDLE, obtain the expected exact
+whole-ZIP SHA-256, independently authenticated signer public key (base64
+Ed25519), and expected customer license from a trusted fulfillment record.
+Do not trust a checksum or public key supplied only by the same unverified
+download. Store the license in a private local text file, not on the command
+line, in shared logs or in a public issue. Native PHP sodium and ZIP extensions
+are required.
+
+```bash
+php tools/verify-signed-bundle-offline.php \
+    Website-Core-catering-2.6.2-BUNDLE.zip \
+    /private/trusted-public.txt /private/expected-license.txt \
+    --industry catering --core-version 2.6.2 --module-version 2.1.2 \
+    --expected-sha256 INDEPENDENT_AUTHENTICATED_64_HEX_DIGEST
+```
+
+The read-only verifier rejects unsigned or wrong-customer downloads, wrong
+versions/signers, changed or unlisted module members, unsafe ZIP trees, and
+unexpected runtime/private files. It requires the exact commercial BUNDLE
+filename, site wrapper and installer dependencies, and checks every signed
+module file. Its JSON result contains only the selected product/version,
+file counts, whole-archive digest and bounded verification scope. The module
+signature authenticates the module and embedded license **only**; the
+independently authenticated whole-ZIP checksum is essential to protect the
+surrounding Core/vendor payload. It never extracts or runs downloaded code,
+checks live license activation, proves hosted compatibility, or authorizes
+deployment. CI uses ephemeral keys and synthetic licenses, including actual
+builder-generated Catering and Landscaping bundles, not real customer assets.
+
 ## Open owner/legal decisions (engineering continues regardless)
 
 - Product license terms + legal entity name for copyright notices

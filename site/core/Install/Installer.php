@@ -544,7 +544,10 @@ final class Installer
             }
         }
 
-        if ($licenseKey !== null) {
+        // Never send an untrusted manifest's license or an invalid setup
+        // request to the licensing service. Preserve the original local
+        // trust/validation failure instead of overwriting it with a denial.
+        if ($licenseKey !== null && $errors === []) {
             $domain = parse_url($baseUrl, PHP_URL_HOST);
             $domain = is_string($domain) ? strtolower($domain) : false;
             if ($domain === false) {

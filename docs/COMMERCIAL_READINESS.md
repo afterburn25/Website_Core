@@ -160,3 +160,28 @@ applications.
 | Security model | documented | docs/THREAT_MODEL.md |
 | Accessibility | implemented | aria-label on nav, for labels on inputs, alt text on images, focus-visible outlines, prefers-reduced-motion support (admin layout, base theme, noir theme, terra theme) — documented in docs/SECURITY.md |
 | Performance posture | documented | intentionally simple for shared hosting: in-request settings cache, HTMLPurifier serializer cache, opcache reset after updates, no complex caching layers (by design) — documented in docs/COMMERCIAL_READINESS.md |
+
+
+## Actual commercial archive installer acceptance (candidate)
+
+The native MySQL 8.4 and MariaDB 11.4 jobs now build the exact signed
+Catering 2.1.2 and Landscaping 1.0.1 commercial BUNDLE archives with
+disposable keys, independently verify the whole archive and signed module,
+and extract the real production-vendor packages into private temporary
+directories. Both install through the actual browser-facing installer
+against a loopback mock licensing service. A wrong independently supplied
+signer must reject locally without transmitting a license or creating
+database tables/configuration. A trusted archive with an explicitly
+unregistered domain must also leave the database empty. With the registered
+synthetic domain, the same downloaded artifact must install with a valid
+license, enabled exact module, owner, real migration tables, strict stored
+trust and public HTTP 200; installer entry points must be physically removed.
+Only the two trusted setup requests may reach the mock API.
+
+The installer now validates the local form and module trust before any
+license-service request, so a remote denial cannot obscure a local signature
+failure. All archives, keys, logs and cookies are private CI fixtures, not
+published artifacts. The existing periodic mock deactivation/reactivation
+tests remain mandatory. No actual paid purchase, production signer, external
+service or hosted install is exercised. Credit this candidate only after
+exact-head CI passes.

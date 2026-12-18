@@ -19,6 +19,13 @@ Runtime dependencies (bundled into COMPLETE-UPLOAD via
 Update signing uses PHP's `ext-sodium` when present and sodium_compat
 otherwise; the verifier fails closed only when NEITHER is available.
 
+The release dependency audit on 2026-12-18 flagged the prior locked
+`sodium_compat` 2.5.2 (`PKSA-pwjg-54xx-2tdv`, GHSA-w8p5-4444-rwh5).
+The candidate raises the compatible floor to 2.6.5 and locks the upstream
+verified tag commit `06c7a9a2c9e7e00ddbb62163b295b63902e23cc9`.
+The existing locked production dependency audit remains mandatory; do not
+waive it or count the candidate as accepted until it passes.
+
 Dev-only: phpunit/phpunit ^12 (BSD-3) plus its transitive tree — never
 shipped (excluded from artifacts; verified by artifact contents check in
 `tools/build-packages.php` output).

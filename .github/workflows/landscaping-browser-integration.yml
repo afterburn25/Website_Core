@@ -40,10 +40,18 @@ jobs:
           ref: 149fd1ccc309bded49580979b227cbbaa782b224
           path: authoritative-modules
           persist-credentials: false
+      - name: Check out exact historical Catering 2.0.2 fixture
+        uses: actions/checkout@v4
+        with:
+          repository: afterburn25/Core_Mods
+          ref: 6d0370777e4edb54f9565b50229e5bba0f47ffe9
+          path: historical-catering
+          persist-credentials: false
       - name: Confirm exact pinned runtime matches Core release input
         working-directory: core
         run: |
           set -euo pipefail
+          test "$(git -C ../historical-catering rev-parse HEAD)" = "6d0370777e4edb54f9565b50229e5bba0f47ffe9"
           test "$(git -C ../authoritative-modules rev-parse HEAD)" = "149fd1ccc309bded49580979b227cbbaa782b224"
           for path in addon.json assets migrations src views; do
             diff -qr "examples/industry-landscaping/$path" "../authoritative-modules/modules/industry-landscaping/$path"
@@ -90,7 +98,7 @@ jobs:
           set -euo pipefail
           npm install --prefix /tmp/wc-browser --no-save --no-audit --no-fund playwright@1.66.0
           /tmp/wc-browser/node_modules/.bin/playwright install --with-deps chromium
-      - name: Install Landscaping artifact, review estimates, and switch industries in browser
+      - name: Install Landscaping artifact, switch industries, upgrade and roll back in browser
         working-directory: core
         run: |
           set -euo pipefail

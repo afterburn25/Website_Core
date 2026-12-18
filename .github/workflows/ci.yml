@@ -47,6 +47,8 @@ jobs:
         run: python3 -m unittest discover -s tests/tools -p 'test_build_package_runtime_isolation.py' -v
       - name: Independently trusted offline signed UPDATE acceptance tests
         run: python3 -m unittest discover -s tests/tools -p 'test_verify_signed_update_offline.py' -v
+      - name: Independently trusted offline licensed BUNDLE acceptance tests
+        run: python3 -m unittest discover -s tests/tools -p 'test_verify_signed_bundle_offline.py' -v
 
   native-mysql:
     name: Native MySQL ${{ matrix.db }} (PHP ${{ matrix.php }})
@@ -566,6 +568,33 @@ jobs:
             WC_TEST_BUNDLE_LICENSE=CI-TEST-CUSTOMER-LICENSE-2026 \
             php tools/verify-bundle-signing.php \
             /tmp/wc-ci-bundle/Website-Core-catering-2.6.2-BUNDLE.zip catering
+      - name: Independently verify exact licensed Catering and Landscaping archive bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Disposable signing material and licenses; not production receipts.
+          proof="$(mktemp -d)"
+          trap 'rm -rf "$proof"' EXIT
+          chmod 700 "$proof"
+          php -r '
+          $kp=sodium_crypto_sign_keypair();
+          file_put_contents($argv[1]."/secret",base64_encode(sodium_crypto_sign_secretkey($kp)));
+          file_put_contents($argv[1]."/public",base64_encode(sodium_crypto_sign_publickey($kp)));' "$proof"
+          chmod 600 "$proof/secret"
+          for entry in "catering:2.1.2" "landscaping:1.0.1"; do
+            industry="${entry%:*}"
+            mod_version="${entry#*:}"
+            printf 'CI-PRIVATE-%s-BUNDLE-LICENSE-2026\n' "$industry" > "$proof/license"
+            chmod 600 "$proof/license"
+            WC_BUNDLE_SIGN_KEY="$(cat "$proof/secret")" \
+              WC_BUILD_VENDOR_DIR=/tmp/wc-ci-bundle-vendor/vendor \
+              php tools/build-packages.php bundle "$industry" "$(cat "$proof/license")" "$proof/dist"
+            archive="$proof/dist/Website-Core-$industry-${{ steps.release-version.outputs.version }}-BUNDLE.zip"
+            sha="$(sha256sum "$archive" | cut -d' ' -f1)"
+            php tools/verify-signed-bundle-offline.php "$archive" "$proof/public" "$proof/license" \
+              --industry "$industry" --core-version "${{ steps.release-version.outputs.version }}" \
+              --module-version "$mod_version" --expected-sha256 "$sha"
+          done
       - name: Build and inspect keyless testing bundle
         run: |
           php tools/build-packages.php test-bundle restaurant /tmp/test-dist
